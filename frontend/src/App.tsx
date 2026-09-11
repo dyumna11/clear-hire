@@ -40,12 +40,18 @@ export default function App() {
   // Parse path to support direct feedback URL routing
   useEffect(() => {
     const path = window.location.pathname
-    const match = path.match(/\/candidate\/assessments\/(\d+)\/feedback/i)
-    if (match) {
-      const assessmentId = parseInt(match[1], 10)
+    const matchAssessment = path.match(/\/candidate\/assessments\/(\d+)\/feedback/i)
+    const matchGeneral = path.match(/\/candidate\/feedback/i)
+    if (matchAssessment) {
+      const assessmentId = parseInt(matchAssessment[1], 10)
       const params = new URLSearchParams(window.location.search)
       const token = params.get('token') || ''
       setCandidateRouteParams({ assessmentId, token })
+      setView('candidate-feedback')
+    } else if (matchGeneral) {
+      const params = new URLSearchParams(window.location.search)
+      const token = params.get('token') || ''
+      setCandidateRouteParams({ assessmentId: 0, token })
       setView('candidate-feedback')
     }
   }, [])

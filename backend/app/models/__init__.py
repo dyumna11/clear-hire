@@ -6,3 +6,4 @@ from .assessment import Assessment
 from .evaluation import Evaluation
 from .candidate_access_token import CandidateAccessToken
 from .external_assessment import ExternalAssessment
+from .interview import Interview

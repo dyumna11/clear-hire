@@ -221,16 +221,15 @@ export const api = {
   },
 
   // Evaluations
-  async generateEvaluation(assessmentId: number) {
+  async generateEvaluation(arg: number | { assessment_id?: number; candidate_id?: number; interview_id?: number }) {
+    const payload = typeof arg === 'number' ? { assessment_id: arg } : arg;
     const res = await fetch(`${API_URL}/evaluations/`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         ...getAuthHeaders(),
       },
-      body: JSON.stringify({
-        assessment_id: assessmentId,
-      }),
+      body: JSON.stringify(payload),
     });
     return handleResponse(res);
   },
@@ -255,6 +254,71 @@ export const api = {
     return handleResponse(res);
   },
 
+  // Interviews
+  async getInterviews(candidateId: number) {
+    const res = await fetch(`${API_URL}/interviews/candidate/${candidateId}`, {
+      method: 'GET',
+      headers: {
+        ...getAuthHeaders(),
+      },
+    });
+    return handleResponse(res);
+  },
+
+  async createInterview(payload: { candidate_id: number; transcript: string }) {
+    const res = await fetch(`${API_URL}/interviews/`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getAuthHeaders(),
+      },
+      body: JSON.stringify(payload),
+    });
+    return handleResponse(res);
+  },
+
+  async updateInterview(interviewId: number, transcript: string) {
+    const res = await fetch(`${API_URL}/interviews/${interviewId}`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getAuthHeaders(),
+      },
+      body: JSON.stringify({ transcript }),
+    });
+    return handleResponse(res);
+  },
+
+  async analyzeInterview(interviewId: number) {
+    const res = await fetch(`${API_URL}/interviews/${interviewId}/analyze`, {
+      method: 'POST',
+      headers: {
+        ...getAuthHeaders(),
+      },
+    });
+    return handleResponse(res);
+  },
+
+  async deleteInterview(interviewId: number) {
+    const res = await fetch(`${API_URL}/interviews/${interviewId}`, {
+      method: 'DELETE',
+      headers: {
+        ...getAuthHeaders(),
+      },
+    });
+    return handleResponse(res);
+  },
+
+  async generateInterviewFeedbackToken(interviewId: number) {
+    const res = await fetch(`${API_URL}/interviews/${interviewId}/feedback-token`, {
+      method: 'POST',
+      headers: {
+        ...getAuthHeaders(),
+      },
+    });
+    return handleResponse(res);
+  },
+
   // Feedback Tokens
   async generateFeedbackToken(assessmentId: number) {
     const res = await fetch(`${API_URL}/assessments/${assessmentId}/feedback-token`, {
@@ -267,8 +331,12 @@ export const api = {
   },
 
   // Candidate Feedback View
-  async getCandidateFeedback(assessmentId: number, token: string) {
-    const res = await fetch(`${API_URL}/candidate/assessments/${assessmentId}/feedback?token=${encodeURIComponent(token)}`, {
+  async getCandidateFeedback(assessmentIdOrToken: number | string, tokenOrUndefined?: string) {
+    let url = `${API_URL}/candidate/feedback?token=${encodeURIComponent(String(assessmentIdOrToken))}`;
+    if (typeof assessmentIdOrToken === 'number' && tokenOrUndefined) {
+      url = `${API_URL}/candidate/assessments/${assessmentIdOrToken}/feedback?token=${encodeURIComponent(tokenOrUndefined)}`;
+    }
+    const res = await fetch(url, {
       method: 'GET',
     });
     return handleResponse(res);

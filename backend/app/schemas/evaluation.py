@@ -4,6 +4,9 @@ from typing import Optional, List
 from pydantic import BaseModel, ConfigDict, field_validator
 
 
+from app.schemas.interview import CandidateSafeInterviewFeedback
+
+
 class EvaluationBase(BaseModel):
     technical_rating: float
     problem_solving_rating: float
@@ -25,7 +28,12 @@ class EvaluationBase(BaseModel):
     personalized_feedback: Optional[str] = None
     suggested_topics: List[str] = []
 
-    @field_validator("suggested_topics", "matched_skills", "missing_skills", mode="before")
+    candidate_id: Optional[int] = None
+    interview_id: Optional[int] = None
+    sources_used: List[str] = []
+    evidence_summary: List[dict] = []
+
+    @field_validator("suggested_topics", "matched_skills", "missing_skills", "sources_used", "evidence_summary", mode="before")
     @classmethod
     def coerce_none_to_list(cls, v):
         if v is None:
@@ -34,7 +42,9 @@ class EvaluationBase(BaseModel):
 
 
 class EvaluationCreate(BaseModel):
-    assessment_id: int
+    assessment_id: Optional[int] = None
+    candidate_id: Optional[int] = None
+    interview_id: Optional[int] = None
 
 
 class EvaluationUpdate(BaseModel):
@@ -57,11 +67,13 @@ class EvaluationUpdate(BaseModel):
     rubric_version: Optional[int] = None
     personalized_feedback: Optional[str] = None
     suggested_topics: Optional[List[str]] = None
+    sources_used: Optional[List[str]] = None
+    evidence_summary: Optional[List[dict]] = None
 
 
 class EvaluationResponse(EvaluationBase):
     id: int
-    assessment_id: int
+    assessment_id: Optional[int] = None
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
@@ -74,3 +86,5 @@ class CandidateFeedbackResponse(BaseModel):
     areas_for_improvement: str
     personalized_feedback: str
     suggested_topics: List[str]
+    interview_feedback: Optional[CandidateSafeInterviewFeedback] = None
+    sources_evaluated: List[str] = []

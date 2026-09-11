@@ -44,7 +44,19 @@ class Candidate(Base):
     )
 
     assessments = relationship(
-    "Assessment",
-    back_populates="candidate",
-    cascade="all, delete-orphan",
-)
+        "Assessment",
+        back_populates="candidate",
+        cascade="all, delete-orphan",
+    )
+
+    interviews = relationship(
+        "Interview",
+        back_populates="candidate",
+        cascade="all, delete-orphan",
+    )
+
+    evaluations = relationship(
+        "Evaluation",
+        back_populates="candidate",
+        cascade="all, delete-orphan",
+    )

@@ -16,9 +16,8 @@ def create_evaluation(db: Session, evaluation: Evaluation):
 def get_evaluations(db: Session, company_id: int):
     return (
         db.query(Evaluation)
-        .join(Assessment)
-        .join(Candidate)
-        .join(Campaign)
+        .join(Candidate, Evaluation.candidate_id == Candidate.id)
+        .join(Campaign, Candidate.campaign_id == Campaign.id)
         .filter(Campaign.company_id == company_id)
         .all()
     )
@@ -31,9 +30,8 @@ def get_evaluation_by_id(
 ):
     return (
         db.query(Evaluation)
-        .join(Assessment)
-        .join(Candidate)
-        .join(Campaign)
+        .join(Candidate, Evaluation.candidate_id == Candidate.id)
+        .join(Campaign, Candidate.campaign_id == Campaign.id)
         .filter(
             Evaluation.id == evaluation_id,
             Campaign.company_id == company_id,

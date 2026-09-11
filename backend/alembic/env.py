@@ -25,6 +25,11 @@ from app.models.company import Company
 from app.models.recruiter import Recruiter
 from app.models.campaign import Campaign
 from app.models.candidate import Candidate
+from app.models.assessment import Assessment
+from app.models.evaluation import Evaluation
+from app.models.candidate_access_token import CandidateAccessToken
+from app.models.external_assessment import ExternalAssessment
+from app.models.interview import Interview
 
 config.set_main_option(
     "sqlalchemy.url",

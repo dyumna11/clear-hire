@@ -15,9 +15,14 @@ class CandidateAccessToken(Base):
         nullable=False
     )
 
-    assessment_id: Mapped[int] = mapped_column(
+    assessment_id: Mapped[int | None] = mapped_column(
         ForeignKey("assessments.id", ondelete="CASCADE"),
-        nullable=False
+        nullable=True
+    )
+
+    interview_id: Mapped[int | None] = mapped_column(
+        ForeignKey("interviews.id", ondelete="CASCADE"),
+        nullable=True
     )
 
     token_hash: Mapped[str] = mapped_column(
@@ -38,3 +43,4 @@ class CandidateAccessToken(Base):
 
     candidate = relationship("Candidate")
     assessment = relationship("Assessment")
+    interview = relationship("Interview")

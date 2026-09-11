@@ -44,6 +44,7 @@ class EvaluationResult(BaseModel):
 
 def _call_gemini_with_fallback(prompt: str, schema):
     models_to_try = [
+        "gemini-2.5-flash",
         "gemini-3.6-flash",
         "gemini-3.5-flash-lite",
         "gemini-3.1-flash-lite",
@@ -291,3 +292,189 @@ INSTRUCTIONS:
 3. For every key point, provide direct traceable evidence from the assessment data (e.g. 'Candidate scored 95% in SQL and passed 10/10 test cases'). Do not make unsupported general statements.
 """
     return _call_gemini_with_fallback(prompt, RecruiterReportResult)
+
+
+class GeminiInterviewEvidence(BaseModel):
+    competency: str = Field(..., description="The competency being evaluated against the approved rubric, e.g. Algorithms, System Design, Communication, Problem Decomposition")
+    observation: str = Field(..., description="Direct observation or quote from the interview transcript")
+    assessment: str = Field(..., description="Assessment status: 'demonstrated', 'not demonstrated', or 'insufficient evidence'")
+
+
+class GeminiInterviewAnalysis(BaseModel):
+    technical_rating: int = Field(..., ge=1, le=10, description="Technical rating from 1 to 10 based on evidence")
+    problem_solving_rating: int = Field(..., ge=1, le=10, description="Problem solving rating from 1 to 10 based on evidence")
+    communication_rating: int = Field(..., ge=1, le=10, description="Communication rating from 1 to 10 based on evidence")
+    role_fit_rating: int = Field(..., ge=1, le=10, description="Role fit rating from 1 to 10 based on role requirements in JD and rubric")
+    overall_interview_score: int = Field(..., ge=0, le=100, description="Overall interview score from 0 to 100")
+    strengths: list[str] = Field(..., description="List of clear, evidence-backed strengths observed")
+    areas_to_improve: list[str] = Field(..., description="List of constructive areas to improve")
+    skills_demonstrated: list[str] = Field(..., description="List of specific skills clearly demonstrated in transcript")
+    skills_not_demonstrated: list[str] = Field(..., description="List of skills that were not demonstrated or had insufficient evidence")
+    evidence: list[GeminiInterviewEvidence] = Field(..., description="Evidence items linking observations to competencies")
+    concerns: list[str] = Field(..., description="Potential concerns or risks for the recruiter to review")
+    follow_up_questions: list[str] = Field(..., description="Targeted follow-up questions to explore in future rounds or reference checks")
+    summary: str = Field(..., description="Executive summary of the candidate's interview performance")
+
+
+def generate_interview_analysis(interview, campaign, candidate, assessments=None) -> dict:
+    rubric = campaign.evaluation_rubric
+    if not rubric:
+        raise ValueError("Evaluation rubric has not been generated for this campaign yet. Please generate the rubric first.")
+    if campaign.rubric_status != "approved":
+        raise ValueError("Rubric has not been approved yet.")
+
+    assessment_context = "No previous assessment scores recorded."
+    if assessments and len(assessments) > 0:
+        latest = assessments[0]
+        assessment_context = f"""
+Existing Assessment Performance:
+- Round: {latest.assessment_round}
+- Coding Score: {latest.coding_score}
+- MCQ Score: {latest.mcq_score}
+- Problem Solving Score: {latest.problem_solving_score}
+- Communication Score: {latest.communication_score}
+- Overall Score: {latest.overall_score}
+"""
+
+    prompt = f"""
+You are an expert technical interviewer and evaluator at ClearHire.
+Evaluate the candidate's interview transcript strictly against the APPROVED ROLE-SPECIFIC HIRING RUBRIC.
+
+Job Description:
+{campaign.job_description or "Not Provided"}
+
+Recruiter Hiring Notes:
+{campaign.hiring_notes or "Not Provided"}
+
+Approved Hiring Rubric:
+{json.dumps(rubric, indent=2)}
+
+Candidate Information:
+- Name: {candidate.name}
+- Email: {candidate.email}
+- Resume URL: {candidate.resume_url or "Not Provided"}
+
+{assessment_context}
+
+Interview Transcript:
+\"\"\"
+{interview.transcript}
+\"\"\"
+
+CRITICAL EVALUATION INSTRUCTIONS:
+1. Ground every claim directly in the evidence from the interview transcript.
+2. DO NOT make unsupported claims or invent evidence.
+3. If the transcript does not contain evidence for a rubric competency, explicitly state that evidence was 'insufficient evidence' rather than assuming or inventing.
+4. Distinguish clearly between:
+   - 'demonstrated' (candidate gave clear evidence, correct explanation, or concrete past experience)
+   - 'not demonstrated' (candidate struggled, gave an incorrect explanation, or failed to answer)
+   - 'insufficient evidence' (competency was not asked about or discussed in this transcript)
+5. Calculate ratings from 1 to 10 for technical, problem solving, communication, and role fit, and an overall interview score from 0 to 100 based on the rubric weights.
+6. Identify specific skills demonstrated and skills not demonstrated relative to the rubric's mandatory and preferred skills.
+7. Provide constructive, targeted follow-up questions for the recruiter to probe in subsequent rounds.
+8. Identify any concerns or inconsistencies observed in the discussion.
+"""
+    return _call_gemini_with_fallback(prompt, GeminiInterviewAnalysis)
+
+
+class EvidenceSummaryItem(BaseModel):
+    source: str = Field(..., description="Evidence source: Resume, Assessment, or Interview")
+    point: str = Field(..., description="Key observation or score")
+    detail: str = Field(..., description="Direct supporting detail or metrics")
+
+
+class MultiSourceEvaluationResult(BaseModel):
+    technical_rating: int = Field(..., ge=1, le=10, description="Technical rating from 1 to 10 synthesized across available sources")
+    problem_solving_rating: int = Field(..., ge=1, le=10, description="Problem solving rating from 1 to 10 synthesized across available sources")
+    communication_rating: int = Field(..., ge=1, le=10, description="Communication rating from 1 to 10 synthesized across available sources")
+    strengths: str = Field(..., description="Comprehensive strengths identified from the evidence")
+    weaknesses: str = Field(..., description="Comprehensive areas for improvement identified from the evidence")
+    recommendation: str = Field(..., description="Recommendation (e.g. Hire, No Hire, Borderline)")
+    reasoning: str = Field(..., description="Detailed explanation/reasoning of the evaluation for the recruiter")
+    confidence_score: int = Field(..., ge=0, le=100, description="Confidence score in the evaluation, percentage from 0 to 100")
+    match_percentage: int = Field(..., ge=0, le=100, description="Percentage match against the hiring rubric, 0 to 100")
+    matched_skills: list[str] = Field(..., description="List of candidate's skills that match the rubric")
+    missing_skills: list[str] = Field(..., description="List of required or preferred skills missing from the candidate's profile")
+    mandatory_requirements_met: bool = Field(..., description="Whether the candidate met all mandatory requirements and minimum score thresholds from the rubric")
+    sources_used: list[str] = Field(..., description="List of evidence sources included in this evaluation: e.g. Resume, Assessment, Interview")
+    evidence_summary: list[EvidenceSummaryItem] = Field(..., description="Traceable evidence items broken down by source")
+    personalized_feedback: str = Field(..., description="Constructive, candidate-friendly feedback focusing ONLY on their own performance. DO NOT mention recruiter-only metrics, confidence, rankings, internal guidelines, internal rubric thresholds, or internal recommendations.")
+    suggested_topics: list[str] = Field(..., description="Suggested learning/improvement topics for the candidate to improve their skills")
+
+
+def generate_multi_source_evaluation(campaign, candidate, assessments=None, interviews=None) -> dict:
+    rubric = campaign.evaluation_rubric
+    if not rubric:
+        raise ValueError("Evaluation rubric has not been generated for this campaign yet. Please generate the rubric first.")
+    if campaign.rubric_status != "approved":
+        raise ValueError("Rubric has not been approved yet.")
+
+    sources_available = []
+    if candidate.resume_url:
+        sources_available.append("Resume")
+
+    assessment_section = "No assessment evidence available."
+    if assessments and len(assessments) > 0:
+        sources_available.append("Assessment")
+        assess_details = []
+        for a in assessments:
+            assess_details.append(
+                f"- Round: {a.assessment_round} (Source: {a.assessment_source})\n"
+                f"  Scores: Coding={a.coding_score}, MCQ={a.mcq_score}, ProblemSolving={a.problem_solving_score}, Comm={a.communication_score}, Overall={a.overall_score}"
+            )
+        assessment_section = "Assessment Data:\n" + "\n".join(assess_details)
+
+    interview_section = "No interview evidence available."
+    if interviews and len(interviews) > 0:
+        sources_available.append("Interview")
+        int_details = []
+        for i in interviews:
+            analysis_str = json.dumps(i.interview_analysis, indent=2) if i.interview_analysis else "Not analyzed yet"
+            int_details.append(
+                f"- Interview #{i.id} (Status: {i.status}):\n"
+                f"  AI Analysis Summary: {analysis_str}\n"
+                f"  Transcript Excerpt:\n  \"\"\"\n  {i.transcript[:2000]}...\n  \"\"\""
+            )
+        interview_section = "Interview Evidence:\n" + "\n".join(int_details)
+
+    prompt = f"""
+You are an expert technical hiring evaluator at ClearHire synthesizing multiple evaluation sources.
+Evaluate the candidate strictly against the APPROVED ROLE-SPECIFIC HIRING RUBRIC using ONLY the available sources.
+
+Job Description:
+{campaign.job_description or "Not Provided"}
+
+Recruiter Hiring Notes:
+{campaign.hiring_notes or "Not Provided"}
+
+Approved Hiring Rubric:
+{json.dumps(rubric, indent=2)}
+
+Candidate Profile:
+- Name: {candidate.name}
+- Email: {candidate.email}
+- Resume URL: {candidate.resume_url or "Not Provided"}
+
+Available Evidence Sources for this Candidate: {', '.join(sources_available)}
+
+{assessment_section}
+
+{interview_section}
+
+CRITICAL INSTRUCTIONS:
+1. Evaluate ONLY according to the approved hiring rubric.
+2. Adapt gracefully to whichever sources are present ({', '.join(sources_available)}). Do not assume missing sources are zero or disqualified unless rubric explicitly requires them.
+3. HARD REQUIREMENT PROTECTION:
+   Recruiter-defined rubric minimum score thresholds (e.g. minimum coding score, minimum overall score) are strict requirements.
+   A strong interview MUST NOT cause you to silently ignore or pass a candidate who fails an objective assessment threshold.
+   If any minimum score requirement is not met, set mandatory_requirements_met = false, and document the deficiency in weaknesses and reasoning.
+4. Clearly distinguish in the recruiter report:
+   - EVIDENCE: concrete scores, observations, and discussion points from available sources.
+   - AI INTERPRETATION: match percentage against rubric, matched and missing skills.
+   - RECOMMENDATION: final hiring recommendation (Hire, Borderline, No Hire).
+   Remember: The recruiter remains the final decision-maker.
+5. In evidence_summary, list traceable findings for each available source (e.g. Source: 'Assessment', Point: 'Coding score', Detail: 'Scored 85/100'; Source: 'Interview', Point: 'DSA Knowledge', Detail: 'Explained Dijkstra algorithm with O((V+E)logV) complexity').
+6. Generate constructive, candidate-friendly feedback (personalized_feedback and suggested_topics) based ONLY on their own performance.
+7. CANDIDATE FEEDBACK SECURITY: The candidate feedback must NOT reveal recruiter hiring notes, internal thresholds, confidential company guidelines, other candidates, ranking, internal recommendation, confidence score, internal rubric weights, or recruiter-only reasoning.
+"""
+    return _call_gemini_with_fallback(prompt, MultiSourceEvaluationResult)

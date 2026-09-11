@@ -132,3 +132,20 @@ def delete_candidate(
         )
 
     return {"success": True}
+
+
+@router.get(
+    "/{candidate_id}/interviews",
+    response_model=list,
+)
+def get_candidate_interviews(
+    candidate_id: int,
+    db: Session = Depends(get_db),
+    recruiter: Recruiter = Depends(get_current_recruiter),
+):
+    from app.services.interview_service import get_interviews_by_candidate_service
+    return get_interviews_by_candidate_service(
+        db,
+        candidate_id,
+        recruiter,
+    )

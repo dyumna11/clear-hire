@@ -14,7 +14,14 @@ import {
   ExternalLink,
   Scale,
   ArrowLeft,
-  CheckCircle
+  CheckCircle,
+  MessageSquare,
+  FileText,
+  AlertTriangle,
+  Trash2,
+  Layers,
+  Check,
+  Mic
 } from 'lucide-react'
 import CreateCampaignModal from './CreateCampaignModal'
 import ThemeToggle from './ThemeToggle'
@@ -64,7 +71,7 @@ export default function RecruiterDashboard({
   const [candidateAssessments, setCandidateAssessments] = useState<any[]>([])
   const [candidateEvaluation, setCandidateEvaluation] = useState<any>(null)
   const [selectedExternalAssessment, setSelectedExternalAssessment] = useState<any>(null)
-  const [importSourceTab, setImportSourceTab] = useState<'manual' | 'import'>('manual')
+  const [importSourceTab, setImportSourceTab] = useState<'manual' | 'import' | 'interview'>('manual')
   const [externalJsonText, setExternalJsonText] = useState('')
   const [importingExternal, setImportingExternal] = useState(false)
   const [generatingQuestions, setGeneratingQuestions] = useState(false)
@@ -101,6 +108,13 @@ export default function RecruiterDashboard({
   const [generatingShareToken, setGeneratingShareToken] = useState(false)
   const [evaluationLoading, setEvaluationLoading] = useState(false)
   const [evaluationError, setEvaluationError] = useState<string | null>(null)
+
+  // Interview States
+  const [candidateInterviews, setCandidateInterviews] = useState<any[]>([])
+  const [interviewTranscript, setInterviewTranscript] = useState('')
+  const [savingInterview, setSavingInterview] = useState(false)
+  const [analyzingInterview, setAnalyzingInterview] = useState(false)
+  const [interviewError, setInterviewError] = useState<string | null>(null)
 
   // Notifications dropdown simulation
   const [showNotifications, setShowNotifications] = useState(false)
@@ -345,34 +359,51 @@ export default function RecruiterDashboard({
       setSelectedCandidateDetail(candidateObj)
       setSelectedCandidateId(candidateId)
       setShareTokenText('')
+      setInterviewError(null)
       
       // Load candidate's assessments
       const allAssessments = await api.getAssessments()
       const filtered = allAssessments.filter((a: any) => a.candidate_id === candidateId)
       setCandidateAssessments(filtered)
 
+      // Load candidate's interviews
+      try {
+        const interviews = await api.getInterviews(candidateId)
+        setCandidateInterviews(interviews)
+        if (interviews.length > 0) {
+          setInterviewTranscript(interviews[0].transcript)
+        } else {
+          setInterviewTranscript('')
+        }
+      } catch (err) {
+        console.error('Failed to load candidate interviews:', err)
+        setCandidateInterviews([])
+        setInterviewTranscript('')
+      }
+
       // Reset evaluation and external info
       setCandidateEvaluation(null)
       setSelectedExternalAssessment(null)
-      if (filtered.length > 0) {
-        // Fetch all evaluations and filter by assessment_id
-        try {
-          const evals = await api.getEvaluations()
-          const matchedEval = evals.find((ev: any) => ev.assessment_id === filtered[0].id)
-          if (matchedEval) {
-            setCandidateEvaluation(matchedEval)
-          }
-        } catch {
-          // Evaluation not generated yet
-        }
 
-        if (filtered[0].assessment_source === 'External') {
-          try {
-            const extData = await api.getExternalAssessment(filtered[0].id)
-            setSelectedExternalAssessment(extData)
-          } catch (err) {
-            console.error('Failed to load external assessment details:', err)
-          }
+      try {
+        const evals = await api.getEvaluations()
+        const matchedEval = evals.find((ev: any) => 
+          ev.candidate_id === candidateId || 
+          (filtered.length > 0 && ev.assessment_id === filtered[0].id)
+        )
+        if (matchedEval) {
+          setCandidateEvaluation(matchedEval)
+        }
+      } catch {
+        // Evaluation not generated yet
+      }
+
+      if (filtered.length > 0 && filtered[0].assessment_source === 'External') {
+        try {
+          const extData = await api.getExternalAssessment(filtered[0].id)
+          setSelectedExternalAssessment(extData)
+        } catch (err) {
+          console.error('Failed to load external assessment details:', err)
         }
       }
 
@@ -405,17 +436,123 @@ export default function RecruiterDashboard({
     }
   }
 
-  const handleGenerateEvaluation = async (assessmentId: number) => {
+  const handleGenerateEvaluation = async (assessmentId?: number) => {
     setEvaluationLoading(true)
     setEvaluationError(null)
     try {
-      const evalObj = await api.generateEvaluation(assessmentId)
+      let evalObj
+      if (selectedCandidateId) {
+        evalObj = await api.generateEvaluation({
+          candidate_id: selectedCandidateId,
+          assessment_id: assessmentId || (candidateAssessments[0]?.id),
+          interview_id: candidateInterviews[0]?.id
+        })
+      } else if (assessmentId) {
+        evalObj = await api.generateEvaluation(assessmentId)
+      }
       setCandidateEvaluation(evalObj)
+      if (selectedCandidateId) {
+        const refreshed = await api.getInterviews(selectedCandidateId)
+        setCandidateInterviews(refreshed)
+      }
     } catch (err: any) {
       setEvaluationError(err.message || 'Evaluation generation failed')
     } finally {
       setEvaluationLoading(false)
     }
+  }
+
+  const handleSaveInterview = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault()
+    if (!selectedCandidateId) return
+    const cleaned = interviewTranscript.trim()
+    if (cleaned.length < 10) {
+      setInterviewError("Interview transcript must be at least 10 characters long.")
+      return
+    }
+    setSavingInterview(true)
+    setInterviewError(null)
+    try {
+      if (candidateInterviews.length > 0) {
+        await api.updateInterview(candidateInterviews[0].id, cleaned)
+      } else {
+        await api.createInterview({
+          candidate_id: selectedCandidateId,
+          transcript: cleaned
+        })
+      }
+      const refreshed = await api.getInterviews(selectedCandidateId)
+      setCandidateInterviews(refreshed)
+    } catch (err: any) {
+      setInterviewError(err.message || 'Failed to save interview')
+    } finally {
+      setSavingInterview(false)
+    }
+  }
+
+  const handleAnalyzeInterview = async (interviewId?: number) => {
+    if (!selectedCandidateId) return
+    setAnalyzingInterview(true)
+    setInterviewError(null)
+    try {
+      let targetId = interviewId || candidateInterviews[0]?.id
+      const cleaned = interviewTranscript.trim()
+      if (!targetId) {
+        if (cleaned.length < 10) {
+          setInterviewError("Please enter a valid transcript before analyzing.")
+          setAnalyzingInterview(false)
+          return
+        }
+        const created = await api.createInterview({
+          candidate_id: selectedCandidateId,
+          transcript: cleaned
+        })
+        targetId = created.id
+      } else if (candidateInterviews[0]?.transcript !== cleaned) {
+        await api.updateInterview(targetId, cleaned)
+      }
+
+      await api.analyzeInterview(targetId)
+      const refreshed = await api.getInterviews(selectedCandidateId)
+      setCandidateInterviews(refreshed)
+    } catch (err: any) {
+      setInterviewError(err.message || 'Failed to analyze interview')
+    } finally {
+      setAnalyzingInterview(false)
+    }
+  }
+
+  const handleDeleteInterview = async (interviewId: number) => {
+    if (!confirm('Are you sure you want to delete this interview record?')) return
+    try {
+      await api.deleteInterview(interviewId)
+      if (selectedCandidateId) {
+        const refreshed = await api.getInterviews(selectedCandidateId)
+        setCandidateInterviews(refreshed)
+      }
+      setInterviewTranscript('')
+    } catch (err: any) {
+      alert(err.message || 'Failed to delete interview')
+    }
+  }
+
+  const handlePopulateSampleInterview = () => {
+    const sample = `Interviewer: Hi Alex, thanks for joining today. Could you tell me about a challenging project you recently worked on?
+
+Candidate: In my previous role as a backend engineer, we built a distributed task queue handling millions of events daily. Our PostgreSQL database started experiencing high CPU usage and query latency spikes above 2 seconds during peak loads.
+
+Interviewer: That sounds critical. How did you diagnose and approach the bottleneck?
+
+Candidate: I ran EXPLAIN ANALYZE on the slow queries and discovered a sequential table scan on a partitioned table with over 15 million rows because an index on the status and created_at columns was missing. I added a composite B-tree index concurrently to avoid downtime, and introduced Redis for caching the idempotency checks. This dropped p99 query latency from 2,100ms down to 42ms.
+
+Interviewer: Great decomposition. Can you explain how you handled cache invalidation and potential race conditions?
+
+Candidate: We adopted a write-through pattern combined with short TTLs and distributed locks using Redis Redlock for concurrent workers writing to the same job state. If a cache miss occurred, we read from a PostgreSQL read-replica.
+
+Interviewer: Excellent. If you had to design this system for 10x the traffic next year, what trade-offs would you consider?
+
+Candidate: At 10x volume, relational databases wouldn't scale cost-effectively for the raw event queue. I would separate the state store from the messaging backbone by adopting Apache Kafka for high-throughput event streaming, while keeping PostgreSQL for transactional account records.`;
+    setInterviewTranscript(sample);
   }
 
   const handleLoadSampleJson = () => {
@@ -497,14 +634,27 @@ export default function RecruiterDashboard({
     }
   }
 
-  const handleGenerateShareToken = async (assessmentId: number) => {
+  const handleGenerateShareToken = async (assessmentId?: number) => {
     setGeneratingShareToken(true)
     try {
-      const data = await api.generateFeedbackToken(assessmentId)
-      const tokenLink = `${window.location.origin}/candidate/assessments/${assessmentId}/feedback?token=${data.token}`
+      let data
+      let tokenLink
+      if (assessmentId) {
+        data = await api.generateFeedbackToken(assessmentId)
+        tokenLink = `${window.location.origin}/candidate/assessments/${assessmentId}/feedback?token=${data.token}`
+        localStorage.setItem('candidate_assessment_id', String(assessmentId))
+      } else if (candidateAssessments.length > 0) {
+        data = await api.generateFeedbackToken(candidateAssessments[0].id)
+        tokenLink = `${window.location.origin}/candidate/assessments/${candidateAssessments[0].id}/feedback?token=${data.token}`
+        localStorage.setItem('candidate_assessment_id', String(candidateAssessments[0].id))
+      } else if (candidateInterviews.length > 0) {
+        data = await api.generateInterviewFeedbackToken(candidateInterviews[0].id)
+        tokenLink = `${window.location.origin}/candidate/feedback?token=${data.token}`
+      } else {
+        alert('No assessment or interview available to share')
+        return
+      }
       setShareTokenText(tokenLink)
-      // Save it to localStorage for preview access on the landing page
-      localStorage.setItem('candidate_assessment_id', String(assessmentId))
       localStorage.setItem('candidate_feedback_token', data.token)
     } catch (err: any) {
       alert(err.message || 'Failed to generate token')
@@ -1460,6 +1610,64 @@ export default function RecruiterDashboard({
                 </div>
               </div>
 
+              {/* Evidence Sources & Evaluation Synthesis Bar */}
+              <div className="rounded-2xl border border-gray-200/60 dark:border-zinc-900 bg-white dark:bg-zinc-950 p-5 shadow-premium space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="space-y-1.5 text-left">
+                    <span className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider block">Candidate Evidence Sources</span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {/* Resume Source */}
+                      <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-xl text-xs font-bold border ${
+                        selectedCandidateDetail.resume_url 
+                          ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-500' 
+                          : 'bg-zinc-100 dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800 text-zinc-400'
+                      }`}>
+                        <FileText className="w-3.5 h-3.5" />
+                        Resume {selectedCandidateDetail.resume_url ? 'Attached' : 'Missing'}
+                      </span>
+
+                      {/* Assessment Source */}
+                      <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-xl text-xs font-bold border ${
+                        candidateAssessments.length > 0 
+                          ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-500' 
+                          : 'bg-zinc-100 dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800 text-zinc-400'
+                      }`}>
+                        <CheckCircle className="w-3.5 h-3.5" />
+                        Assessment ({candidateAssessments.length})
+                      </span>
+
+                      {/* Interview Source */}
+                      <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-xl text-xs font-bold border ${
+                        candidateInterviews.length > 0 
+                          ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-500' 
+                          : 'bg-zinc-100 dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800 text-zinc-400'
+                      }`}>
+                        <Mic className="w-3.5 h-3.5" />
+                        Interview {candidateInterviews.length > 0 ? `(${candidateInterviews[0].status === 'analyzed' ? 'Analyzed' : 'Transcript Uploaded'})` : 'Optional'}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Multi-source evaluation trigger */}
+                  <div className="flex items-center gap-2.5">
+                    {selectedCampaignDetail?.rubric_status === 'approved' ? (
+                      <button
+                        onClick={() => handleGenerateEvaluation()}
+                        disabled={evaluationLoading}
+                        className="bg-primary hover:bg-primary-hover text-white text-xs font-bold px-4 py-2.5 rounded-xl flex items-center gap-2 shadow-sm transition-all cursor-pointer"
+                      >
+                        <Sparkles className="w-4 h-4" />
+                        {evaluationLoading ? 'Synthesizing Evaluation...' : candidateEvaluation ? 'Re-run Multi-Source Evaluation' : 'Generate Multi-Source Evaluation'}
+                      </button>
+                    ) : (
+                      <span className="text-xs font-semibold text-amber-500 bg-amber-500/10 border border-amber-500/20 px-3 py-2 rounded-xl flex items-center gap-1.5">
+                        <AlertTriangle className="w-4 h-4" /> Approve Campaign Rubric to Evaluate
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </div>
+
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 text-left">
                 
                 {/* Left: Assessments and AI Evaluation results */}
@@ -1766,20 +1974,314 @@ export default function RecruiterDashboard({
                     </div>
                   )}
 
+                  {/* Interview Evidence & Rubric Analysis Section */}
+                  <div className="rounded-2xl border border-gray-200/60 dark:border-zinc-900 bg-white dark:bg-zinc-950 p-5 md:p-6 shadow-premium space-y-6">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-gray-100 dark:border-zinc-900">
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <span className="text-[9px] font-bold text-emerald-500 uppercase tracking-widest block">EVIDENCE SOURCE</span>
+                          {candidateInterviews.length > 0 && (
+                            <span className={`px-2 py-0.5 rounded-md text-[9px] font-bold uppercase tracking-wider ${
+                              candidateInterviews[0].status === 'analyzed'
+                                ? 'bg-emerald-500/10 text-emerald-500 border border-emerald-500/20'
+                                : 'bg-amber-500/10 text-amber-500 border border-amber-500/20'
+                            }`}>
+                              {candidateInterviews[0].status === 'analyzed' ? 'Rubric Analyzed' : 'Analysis Pending'}
+                            </span>
+                          )}
+                        </div>
+                        <h3 className="text-base font-display font-bold text-zinc-900 dark:text-white flex items-center gap-2 mt-0.5">
+                          <Mic className="w-4 h-4 text-emerald-500" />
+                          Interview Evidence & Transcript Analysis
+                        </h3>
+                        <p className="text-xs text-zinc-400">
+                          Verbal interview data analyzed against the campaign rubric.
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        {candidateInterviews.length > 0 ? (
+                          <>
+                            {candidateInterviews[0].status !== 'analyzed' && (
+                              <button
+                                onClick={() => handleAnalyzeInterview(candidateInterviews[0].id)}
+                                disabled={analyzingInterview || selectedCampaignDetail?.rubric_status !== 'approved'}
+                                className="bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold px-3 py-2 rounded-xl flex items-center gap-1.5 shadow-sm transition-all cursor-pointer"
+                              >
+                                <Sparkles className="w-3.5 h-3.5" />
+                                {analyzingInterview ? 'Analyzing Rubric...' : 'Analyze Against Rubric'}
+                              </button>
+                            )}
+                            <button
+                              onClick={() => handleDeleteInterview(candidateInterviews[0].id)}
+                              className="text-red-500 hover:text-red-600 p-2 rounded-lg hover:bg-red-500/5 transition-colors cursor-pointer"
+                              title="Delete Interview Record"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            onClick={() => setImportSourceTab('interview')}
+                            className="bg-zinc-100 dark:bg-zinc-900 hover:bg-zinc-200 dark:hover:bg-zinc-800 text-zinc-800 dark:text-zinc-200 text-xs font-bold px-3 py-2 rounded-xl flex items-center gap-1.5 transition-all cursor-pointer border border-gray-200 dark:border-zinc-800"
+                          >
+                            <Plus className="w-3.5 h-3.5" /> Add Interview Transcript
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {interviewError && (
+                      <div className="p-3 bg-red-500/5 border border-red-500/15 rounded-xl text-red-500 text-xs">
+                        {interviewError}
+                      </div>
+                    )}
+
+                    {candidateInterviews.length === 0 ? (
+                      <div className="p-6 rounded-xl border border-dashed border-gray-200 dark:border-zinc-800 text-center space-y-2.5">
+                        <Mic className="w-8 h-8 text-zinc-400 mx-auto" />
+                        <p className="text-xs font-bold text-zinc-700 dark:text-zinc-300">No Interview Transcript Uploaded</p>
+                        <p className="text-[11px] text-zinc-400 max-w-md mx-auto">
+                          Verbal interview data is an optional evaluation source. Switch to the <strong>Interview Transcript</strong> tab on the right to paste transcript notes from screening or technical rounds.
+                        </p>
+                        <button
+                          onClick={() => setImportSourceTab('interview')}
+                          className="mt-2 text-xs font-bold text-primary hover:underline cursor-pointer"
+                        >
+                          Open Transcript Editor &rarr;
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="space-y-6">
+                        {/* Transcript snippet */}
+                        <div className="p-4 rounded-xl border border-gray-150 dark:border-zinc-900 bg-zinc-50 dark:bg-zinc-900/30 text-xs space-y-2">
+                          <div className="flex justify-between items-center">
+                            <span className="font-bold text-zinc-700 dark:text-zinc-300 flex items-center gap-1.5 text-xs">
+                              <FileText className="w-3.5 h-3.5 text-zinc-400" /> Transcript Preview
+                            </span>
+                            <span className="text-[10px] text-zinc-400 font-mono">
+                              {candidateInterviews[0].transcript.length} characters
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-zinc-500 dark:text-zinc-400 font-mono whitespace-pre-wrap max-h-32 overflow-y-auto bg-white dark:bg-zinc-950 p-2.5 rounded-lg border border-gray-100 dark:border-zinc-900">
+                            {candidateInterviews[0].transcript.slice(0, 500)}
+                            {candidateInterviews[0].transcript.length > 500 && '...'}
+                          </p>
+                        </div>
+
+                        {/* Interview Analysis Details (if analyzed) */}
+                        {candidateInterviews[0].status === 'analyzed' && candidateInterviews[0].interview_analysis ? (
+                          <div className="space-y-6 text-xs">
+                            {/* Score Metrics */}
+                            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-center">
+                              <div className="p-3 bg-zinc-50 dark:bg-zinc-900/30 rounded-xl border border-gray-150 dark:border-zinc-900">
+                                <span className="text-[9px] font-bold text-zinc-400 uppercase tracking-wide block mb-0.5">Interview Score</span>
+                                <span className="font-mono font-extrabold text-base text-emerald-500">
+                                  {candidateInterviews[0].interview_analysis.interview_score ?? '--'}/100
+                                </span>
+                              </div>
+                              <div className="p-3 bg-zinc-50 dark:bg-zinc-900/30 rounded-xl border border-gray-150 dark:border-zinc-900">
+                                <span className="text-[9px] font-bold text-zinc-400 uppercase tracking-wide block mb-0.5">Technical</span>
+                                <span className="font-mono font-bold text-sm text-zinc-900 dark:text-white">
+                                  {candidateInterviews[0].interview_analysis.technical_rating ?? '--'}/10
+                                </span>
+                              </div>
+                              <div className="p-3 bg-zinc-50 dark:bg-zinc-900/30 rounded-xl border border-gray-150 dark:border-zinc-900">
+                                <span className="text-[9px] font-bold text-zinc-400 uppercase tracking-wide block mb-0.5">Problem Solving</span>
+                                <span className="font-mono font-bold text-sm text-zinc-900 dark:text-white">
+                                  {candidateInterviews[0].interview_analysis.problem_solving_rating ?? '--'}/10
+                                </span>
+                              </div>
+                              <div className="p-3 bg-zinc-50 dark:bg-zinc-900/30 rounded-xl border border-gray-150 dark:border-zinc-900">
+                                <span className="text-[9px] font-bold text-zinc-400 uppercase tracking-wide block mb-0.5">Communication</span>
+                                <span className="font-mono font-bold text-sm text-zinc-900 dark:text-white">
+                                  {candidateInterviews[0].interview_analysis.communication_rating ?? '--'}/10
+                                </span>
+                              </div>
+                              <div className="p-3 bg-zinc-50 dark:bg-zinc-900/30 rounded-xl border border-gray-150 dark:border-zinc-900 col-span-2 sm:col-span-1">
+                                <span className="text-[9px] font-bold text-zinc-400 uppercase tracking-wide block mb-0.5">Role Fit</span>
+                                <span className="font-mono font-bold text-sm text-zinc-900 dark:text-white">
+                                  {candidateInterviews[0].interview_analysis.role_fit_rating ?? '--'}/10
+                                </span>
+                              </div>
+                            </div>
+
+                            {/* AI Summary */}
+                            <div className="p-4 rounded-xl border border-gray-150 dark:border-zinc-900 bg-zinc-50 dark:bg-zinc-900/30 space-y-1.5">
+                              <h4 className="font-bold text-zinc-800 dark:text-zinc-200 text-xs">AI Interview Assessment Summary</h4>
+                              <p className="text-zinc-600 dark:text-zinc-400 leading-relaxed text-[11px]">
+                                {candidateInterviews[0].interview_analysis.summary}
+                              </p>
+                            </div>
+
+                            {/* Strengths and Areas to Improve */}
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                              <div className="space-y-2">
+                                <h4 className="font-bold text-zinc-700 dark:text-zinc-300 uppercase tracking-wider text-[10px] flex items-center gap-1.5">
+                                  <CheckCircle className="w-3.5 h-3.5 text-accent" /> Key Interview Strengths
+                                </h4>
+                                <ul className="list-disc list-inside space-y-1 text-zinc-600 dark:text-zinc-400 text-[11px]">
+                                  {candidateInterviews[0].interview_analysis.strengths?.map((s: string, idx: number) => (
+                                    <li key={idx}>{s}</li>
+                                  ))}
+                                </ul>
+                              </div>
+
+                              <div className="space-y-2">
+                                <h4 className="font-bold text-zinc-700 dark:text-zinc-300 uppercase tracking-wider text-[10px] flex items-center gap-1.5">
+                                  <AlertTriangle className="w-3.5 h-3.5 text-amber-500" /> Areas to Probe / Improve
+                                </h4>
+                                <ul className="list-disc list-inside space-y-1 text-zinc-600 dark:text-zinc-400 text-[11px]">
+                                  {candidateInterviews[0].interview_analysis.areas_to_improve?.map((s: string, idx: number) => (
+                                    <li key={idx}>{s}</li>
+                                  ))}
+                                </ul>
+                              </div>
+                            </div>
+
+                            {/* Skills Demonstrated Badges */}
+                            {candidateInterviews[0].interview_analysis.skills_demonstrated?.length > 0 && (
+                              <div className="space-y-2">
+                                <h4 className="font-bold text-zinc-700 dark:text-zinc-300 uppercase tracking-wider text-[10px]">
+                                  Skills Demonstrated During Interview
+                                </h4>
+                                <div className="flex flex-wrap gap-1.5">
+                                  {candidateInterviews[0].interview_analysis.skills_demonstrated.map((s: string, idx: number) => (
+                                    <span
+                                      key={idx}
+                                      className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-emerald-500 text-[10px] font-bold"
+                                    >
+                                      <Check className="w-3 h-3" /> {s}
+                                    </span>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+
+                            {/* Traceable Evidence Table */}
+                            {candidateInterviews[0].interview_analysis.evidence?.length > 0 && (
+                              <div className="space-y-2.5">
+                                <h4 className="font-bold text-zinc-800 dark:text-zinc-200 text-xs">
+                                  Rubric-Aligned Evidence Points
+                                </h4>
+                                <div className="overflow-x-auto rounded-xl border border-gray-150 dark:border-zinc-900">
+                                  <table className="w-full text-left border-collapse text-xs">
+                                    <thead>
+                                      <tr className="bg-zinc-50 dark:bg-zinc-900/50 text-[10px] font-bold uppercase tracking-wider text-zinc-400 border-b border-gray-150 dark:border-zinc-900">
+                                        <th className="p-3 w-1/4">Competency</th>
+                                        <th className="p-3 w-1/5 text-center">Status</th>
+                                        <th className="p-3">Verifiable Observation / Quote</th>
+                                      </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-gray-150 dark:divide-zinc-900 text-zinc-800 dark:text-zinc-200">
+                                      {candidateInterviews[0].interview_analysis.evidence.map((ev: any, idx: number) => (
+                                        <tr key={idx} className="hover:bg-zinc-50/50 dark:hover:bg-zinc-900/20">
+                                          <td className="p-3 font-semibold text-zinc-900 dark:text-white">
+                                            {ev.competency}
+                                          </td>
+                                          <td className="p-3 text-center">
+                                            <span className={`inline-flex px-2 py-0.5 rounded-md text-[9px] font-bold uppercase tracking-wider ${
+                                              ev.demonstrated === 'demonstrated'
+                                                ? 'bg-emerald-500/10 text-emerald-500 border border-emerald-500/20'
+                                                : ev.demonstrated === 'not_demonstrated'
+                                                ? 'bg-red-500/10 text-red-500 border border-red-500/20'
+                                                : 'bg-amber-500/10 text-amber-500 border border-amber-500/20'
+                                            }`}>
+                                              {ev.demonstrated?.replace('_', ' ')}
+                                            </span>
+                                          </td>
+                                          <td className="p-3 text-[11px] leading-relaxed text-zinc-600 dark:text-zinc-300">
+                                            <p>{ev.observation}</p>
+                                            {ev.quote && (
+                                              <p className="mt-1 text-[10px] italic text-zinc-400 border-l-2 border-primary/40 pl-2">
+                                                "{ev.quote}"
+                                              </p>
+                                            )}
+                                          </td>
+                                        </tr>
+                                      ))}
+                                    </tbody>
+                                  </table>
+                                </div>
+                              </div>
+                            )}
+
+                            {/* Suggested Follow-up Questions */}
+                            {candidateInterviews[0].interview_analysis.follow_up_questions?.length > 0 && (
+                              <div className="p-4 rounded-xl bg-primary/5 border border-primary/15 space-y-2">
+                                <h4 className="font-bold text-primary text-xs flex items-center gap-1.5">
+                                  <MessageSquare className="w-3.5 h-3.5" /> Suggested Follow-up Questions for Next Round
+                                </h4>
+                                <ul className="list-disc list-inside space-y-1 text-zinc-700 dark:text-zinc-300 text-[11px]">
+                                  {candidateInterviews[0].interview_analysis.follow_up_questions.map((q: string, idx: number) => (
+                                    <li key={idx}>{q}</li>
+                                  ))}
+                                </ul>
+                              </div>
+                            )}
+
+                            {/* Re-analyze action */}
+                            <div className="flex justify-end pt-2">
+                              <button
+                                onClick={() => handleAnalyzeInterview(candidateInterviews[0].id)}
+                                disabled={analyzingInterview}
+                                className="text-xs text-primary font-bold hover:underline cursor-pointer flex items-center gap-1"
+                              >
+                                <Sparkles className="w-3.5 h-3.5" /> Re-run Interview Analysis
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="p-4 rounded-xl bg-amber-500/5 border border-amber-500/20 space-y-2">
+                            <p className="text-xs font-bold text-amber-600 dark:text-amber-400">
+                              Transcript ready for AI evaluation
+                            </p>
+                            <p className="text-[11px] text-zinc-400">
+                              Click "Analyze Against Rubric" to evaluate this verbal transcript against your approved campaign competencies.
+                            </p>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
                   {/* Recruiter-Only Evaluation View */}
                   {candidateEvaluation && (
                     <div className="rounded-2xl border border-gray-200/60 dark:border-zinc-900 bg-white dark:bg-zinc-950 p-5 md:p-6 shadow-premium space-y-6">
-                      <div className="flex justify-between items-center pb-4 border-b border-gray-100 dark:border-zinc-900">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-gray-100 dark:border-zinc-900">
                         <div>
-                          <h3 className="text-base font-display font-bold text-zinc-900 dark:text-white flex items-center gap-2">
-                            <ShieldCheck className="w-5 h-5 text-red-500" /> Recruiter Evaluation Panel (Proprietary)
-                          </h3>
+                          <div className="flex items-center gap-2">
+                            <h3 className="text-base font-display font-bold text-zinc-900 dark:text-white flex items-center gap-2">
+                              <ShieldCheck className="w-5 h-5 text-red-500" /> Recruiter Evaluation Panel (Proprietary)
+                            </h3>
+                          </div>
                           <p className="text-xs text-zinc-400">This workspace is private and secured. Candidates cannot access these metrics.</p>
                         </div>
-                        <span className="px-2 py-0.5 rounded bg-zinc-100 dark:bg-zinc-900 text-zinc-400 border border-gray-200 dark:border-zinc-800 text-[9px] font-bold uppercase tracking-wider font-mono">
-                          Rubric v{candidateEvaluation.rubric_version}
-                        </span>
+                        <div className="flex flex-wrap items-center gap-2">
+                          {/* Sources used pills */}
+                          {(candidateEvaluation.sources_used?.length ? candidateEvaluation.sources_used : ['Assessment']).map((src: string) => (
+                            <span key={src} className="px-2 py-0.5 rounded bg-zinc-100 dark:bg-zinc-900 border border-gray-200 dark:border-zinc-800 text-[9px] font-bold text-zinc-700 dark:text-zinc-300">
+                              {src}
+                            </span>
+                          ))}
+                          <span className="px-2 py-0.5 rounded bg-zinc-100 dark:bg-zinc-900 text-zinc-400 border border-gray-200 dark:border-zinc-800 text-[9px] font-bold uppercase tracking-wider font-mono">
+                            Rubric v{candidateEvaluation.rubric_version}
+                          </span>
+                        </div>
                       </div>
+
+                      {/* Hard Threshold Violation Notice */}
+                      {!candidateEvaluation.mandatory_requirements_met && (
+                        <div className="p-3.5 bg-red-500/10 border border-red-500/25 rounded-xl text-red-500 text-xs flex items-center gap-3">
+                          <AlertTriangle className="w-5 h-5 flex-shrink-0 text-red-500" />
+                          <div className="space-y-0.5">
+                            <span className="font-bold block">Mandatory Rubric Criteria Not Met</span>
+                            <span className="text-[11px] text-red-400 leading-normal">
+                              Candidate failed one or more hard rubric minimum thresholds. High verbal interview performance cannot override mandatory requirements.
+                            </span>
+                          </div>
+                        </div>
+                      )}
 
                       {/* AI recommendations header */}
                       <div className="grid grid-cols-3 gap-4 text-xs">
@@ -1844,6 +2346,28 @@ export default function RecruiterDashboard({
                           <p className="bg-zinc-50 dark:bg-zinc-900/30 p-3.5 rounded-xl border border-gray-150 dark:border-zinc-900">{candidateEvaluation.reasoning}</p>
                         </div>
 
+                        {/* Multi-Source Synthesized Evidence Summary */}
+                        {candidateEvaluation.evidence_summary?.length > 0 && (
+                          <div className="space-y-2 pt-2 border-t border-gray-100 dark:border-zinc-900">
+                            <h4 className="font-bold text-zinc-800 dark:text-zinc-200 text-xs flex items-center gap-2">
+                              <Layers className="w-3.5 h-3.5 text-primary" /> Synthesized Multi-Source Evidence
+                            </h4>
+                            <div className="space-y-2">
+                              {candidateEvaluation.evidence_summary.map((ev: any, idx: number) => (
+                                <div key={idx} className="p-3 rounded-xl border border-gray-150 dark:border-zinc-900 bg-zinc-50/50 dark:bg-zinc-900/20 text-xs space-y-1">
+                                  <div className="flex items-center justify-between">
+                                    <span className="font-bold text-zinc-900 dark:text-white">{ev.competency || ev.point}</span>
+                                    <span className="text-[9px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-primary/10 text-primary border border-primary/20">
+                                      {ev.source || 'Evidence'}
+                                    </span>
+                                  </div>
+                                  <p className="text-[11px] text-zinc-600 dark:text-zinc-400">{ev.observation || ev.evidence}</p>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
                         <div className="grid grid-cols-2 gap-4 pt-2 border-t border-gray-100 dark:border-zinc-900">
                           <div>
                             <h4 className="font-bold text-zinc-400 mb-1 text-[10px] uppercase">Matched Skills</h4>
@@ -1863,16 +2387,48 @@ export default function RecruiterDashboard({
                           </div>
                         </div>
 
-                        <div className="pt-2 border-t border-gray-100 dark:border-zinc-900 flex items-center gap-2">
-                          <span className="font-bold text-zinc-800 dark:text-zinc-200">Mandatory Requirements Met:</span>
-                          <span className={`inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold border ${
-                            candidateEvaluation.mandatory_requirements_met
-                              ? 'bg-accent/10 border-accent/20 text-accent'
-                              : 'bg-red-500/10 border-red-500/20 text-red-500'
-                          }`}>
-                            {candidateEvaluation.mandatory_requirements_met ? 'MET' : 'NOT MET'}
-                          </span>
+                        <div className="pt-2 border-t border-gray-100 dark:border-zinc-900 flex items-center justify-between">
+                          <div className="flex items-center gap-2">
+                            <span className="font-bold text-zinc-800 dark:text-zinc-200">Mandatory Requirements Met:</span>
+                            <span className={`inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                              candidateEvaluation.mandatory_requirements_met
+                                ? 'bg-accent/10 border-accent/20 text-accent'
+                                : 'bg-red-500/10 border-red-500/20 text-red-500'
+                            }`}>
+                              {candidateEvaluation.mandatory_requirements_met ? 'MET' : 'NOT MET'}
+                            </span>
+                          </div>
+
+                          {/* Share report button directly from evaluation */}
+                          <button
+                            onClick={() => handleGenerateShareToken()}
+                            disabled={generatingShareToken}
+                            className="bg-accent hover:bg-accent/90 text-white text-[10px] font-bold px-3 py-1.5 rounded-xl flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <Clipboard className="w-3.5 h-3.5" /> {generatingShareToken ? 'Generating...' : 'Get Candidate Share Link'}
+                          </button>
                         </div>
+
+                        {/* Share Token Link output */}
+                        {shareTokenText && (
+                          <div className="flex gap-2 items-center bg-zinc-950 border border-zinc-900 p-2.5 rounded-xl select-all mt-2">
+                            <input
+                              type="text"
+                              readOnly
+                              value={shareTokenText}
+                              className="w-full text-[10px] font-mono bg-transparent text-accent focus:outline-none border-none"
+                            />
+                            <button
+                              onClick={() => {
+                                navigator.clipboard.writeText(shareTokenText)
+                                alert('Link copied to clipboard!')
+                              }}
+                              className="text-primary hover:underline font-bold text-[10px] flex-shrink-0 cursor-pointer"
+                            >
+                              Copy
+                            </button>
+                          </div>
+                        )}
                       </div>
                     </div>
                   )}
@@ -1884,10 +2440,10 @@ export default function RecruiterDashboard({
                   <div className="rounded-2xl border border-gray-200/60 dark:border-zinc-900 bg-white dark:bg-zinc-950 p-5 md:p-6 shadow-premium space-y-4 text-xs">
                     
                     {/* Tab selection */}
-                    <div className="flex border-b border-gray-150 dark:border-zinc-900 pb-2 gap-4">
+                    <div className="flex border-b border-gray-150 dark:border-zinc-900 pb-2 gap-3 overflow-x-auto">
                       <button
                         onClick={() => setImportSourceTab('manual')}
-                        className={`font-display font-bold pb-1 cursor-pointer transition-all ${
+                        className={`font-display font-bold pb-1 text-xs cursor-pointer transition-all whitespace-nowrap ${
                           importSourceTab === 'manual'
                             ? 'text-primary border-b-2 border-primary'
                             : 'text-zinc-400 hover:text-zinc-650 dark:hover:text-zinc-200'
@@ -1897,13 +2453,23 @@ export default function RecruiterDashboard({
                       </button>
                       <button
                         onClick={() => setImportSourceTab('import')}
-                        className={`font-display font-bold pb-1 cursor-pointer transition-all ${
+                        className={`font-display font-bold pb-1 text-xs cursor-pointer transition-all whitespace-nowrap ${
                           importSourceTab === 'import'
                             ? 'text-primary border-b-2 border-primary'
                             : 'text-zinc-400 hover:text-zinc-650 dark:hover:text-zinc-200'
                         }`}
                       >
                         External Import
+                      </button>
+                      <button
+                        onClick={() => setImportSourceTab('interview')}
+                        className={`font-display font-bold pb-1 text-xs cursor-pointer transition-all whitespace-nowrap flex items-center gap-1 ${
+                          importSourceTab === 'interview'
+                            ? 'text-primary border-b-2 border-primary'
+                            : 'text-zinc-400 hover:text-zinc-650 dark:hover:text-zinc-200'
+                        }`}
+                      >
+                        <Mic className="w-3 h-3" /> Interview Transcript
                       </button>
                     </div>
 
@@ -1973,7 +2539,7 @@ export default function RecruiterDashboard({
                           </button>
                         </form>
                       </div>
-                    ) : (
+                    ) : importSourceTab === 'import' ? (
                       <div>
                         <h3 className="text-sm font-display font-bold text-zinc-900 dark:text-white mb-1 text-left">
                           Import External Assessment
@@ -2009,6 +2575,71 @@ export default function RecruiterDashboard({
                           >
                             {importingExternal ? 'Importing & Analyzing...' : 'Import & Analyze Assessment'}
                           </button>
+                        </form>
+                      </div>
+                    ) : (
+                      <div>
+                        <div className="flex justify-between items-center mb-1">
+                          <h3 className="text-sm font-display font-bold text-zinc-900 dark:text-white text-left">
+                            Interview Transcript
+                          </h3>
+                          <button
+                            type="button"
+                            onClick={handlePopulateSampleInterview}
+                            className="text-[10px] text-primary font-bold hover:underline cursor-pointer"
+                          >
+                            Load Sample
+                          </button>
+                        </div>
+                        <p className="text-[10px] text-zinc-400 mb-3 text-left font-semibold">
+                          Paste conversation transcripts or notes. Evaluated against campaign rubric competencies.
+                        </p>
+
+                        <form onSubmit={handleSaveInterview} className="space-y-3 text-left">
+                          <div className="space-y-1">
+                            <div className="flex justify-between items-center text-[9px] text-zinc-400">
+                              <label className="font-bold uppercase tracking-wide">Transcript Notes</label>
+                              <span className={interviewTranscript.trim().length >= 10 && interviewTranscript.length <= 50000 ? 'text-zinc-400' : 'text-amber-500 font-bold'}>
+                                {interviewTranscript.length.toLocaleString()} / 50,000 chars
+                              </span>
+                            </div>
+                            <textarea
+                              required
+                              rows={14}
+                              placeholder="Interviewer: Can you explain your experience with distributed systems?&#10;Candidate: Yes, in my previous role..."
+                              value={interviewTranscript}
+                              onChange={(e) => setInterviewTranscript(e.target.value)}
+                              className="w-full px-3 py-2 rounded-lg border border-gray-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/50 text-zinc-900 dark:text-white font-mono text-[10px] focus:outline-none resize-none leading-relaxed"
+                            />
+                          </div>
+
+                          {interviewError && (
+                            <div className="p-2.5 bg-red-500/5 border border-red-500/15 rounded-lg text-red-500 text-[10px]">
+                              {interviewError}
+                            </div>
+                          )}
+
+                          <div className="flex flex-col gap-2 pt-1">
+                            <button
+                              type="submit"
+                              disabled={savingInterview || interviewTranscript.trim().length < 10}
+                              className="w-full bg-primary hover:bg-primary-hover disabled:opacity-50 text-white text-xs font-bold py-2.5 rounded-xl transition-all cursor-pointer shadow-sm"
+                            >
+                              {savingInterview ? 'Saving...' : candidateInterviews.length > 0 ? 'Update Interview Transcript' : 'Save Interview Transcript'}
+                            </button>
+
+                            {selectedCampaignDetail?.rubric_status === 'approved' && (
+                              <button
+                                type="button"
+                                onClick={() => handleAnalyzeInterview()}
+                                disabled={analyzingInterview || interviewTranscript.trim().length < 10}
+                                className="w-full bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold py-2.5 rounded-xl transition-all cursor-pointer shadow-sm flex items-center justify-center gap-1.5"
+                              >
+                                <Sparkles className="w-3.5 h-3.5" />
+                                {analyzingInterview ? 'Analyzing Against Rubric...' : 'Save & Analyze Against Rubric'}
+                              </button>
+                            )}
+                          </div>
                         </form>
                       </div>
                     )}

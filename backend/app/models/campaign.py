@@ -93,7 +93,13 @@ class Campaign(Base):
     )
 
     candidates = relationship(
-    "Candidate",
-    back_populates="campaign",
-    cascade="all, delete-orphan",
-)
+        "Candidate",
+        back_populates="campaign",
+        cascade="all, delete-orphan",
+    )
+
+    interviews = relationship(
+        "Interview",
+        back_populates="campaign",
+        cascade="all, delete-orphan",
+    )

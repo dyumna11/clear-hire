@@ -31,7 +31,10 @@ export default function CandidateFeedback({ assessmentId, token, onGoToHome }: C
       try {
         setLoading(true)
         setErrorMsg(null)
-        const data = await api.getCandidateFeedback(assessmentId, token)
+        const data = await api.getCandidateFeedback(
+          assessmentId && assessmentId > 0 ? assessmentId : token,
+          assessmentId && assessmentId > 0 ? token : undefined
+        )
         setFeedback(data)
       } catch (err: any) {
         console.error(err)
@@ -134,6 +137,22 @@ export default function CandidateFeedback({ assessmentId, token, onGoToHome }: C
               <p className="text-xs md:text-sm text-zinc-400 max-w-xl leading-relaxed">
                 Here's a summary of your assessment performance and personalized feedback.
               </p>
+              {/* Sources Evaluated */}
+              {feedback?.sources_evaluated && feedback.sources_evaluated.length > 0 && (
+                <div className="flex items-center gap-2 pt-1">
+                  <span className="text-[10px] font-bold text-zinc-500 uppercase tracking-wider">Sources Evaluated:</span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {feedback.sources_evaluated.map((s: string) => (
+                      <span
+                        key={s}
+                        className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-zinc-800 text-zinc-300 border border-zinc-700"
+                      >
+                        <CheckCircle className="w-3 h-3 text-accent" /> {s}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Overall Score Circle */}
@@ -250,6 +269,87 @@ export default function CandidateFeedback({ assessmentId, token, onGoToHome }: C
 
           </div>
 
+        </div>
+
+        {/* Candidate-Safe Interview Feedback Section */}
+        {feedback?.interview_feedback && (
+          <div className="rounded-3xl border border-zinc-900 bg-zinc-900/20 backdrop-blur-xl p-6 md:p-8 space-y-6 text-left">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-zinc-900">
+              <div className="space-y-1">
+                <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-400 uppercase tracking-widest">
+                  <CheckCircle className="w-3.5 h-3.5" /> Verbal Discussion Evidence
+                </span>
+                <h3 className="text-lg font-display font-bold text-white flex items-center gap-2">
+                  <MessageSquare className="w-5 h-5 text-emerald-400" /> Interview & Discussion Feedback
+                </h3>
+              </div>
+              <span className="text-[10px] text-zinc-400 bg-zinc-950/80 px-3 py-1 rounded-full border border-zinc-800">
+                Verified against campaign rubric
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+              {/* Communication & Collaboration */}
+              <div className="p-5 rounded-2xl bg-zinc-950/60 border border-zinc-900 space-y-2">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-zinc-400 flex items-center gap-1.5">
+                  <MessageSquare className="w-3.5 h-3.5 text-primary" /> Communication & Articulation
+                </h4>
+                <p className="text-xs text-zinc-300 leading-relaxed">
+                  {feedback.interview_feedback.communication_feedback}
+                </p>
+              </div>
+
+              {/* Problem-Solving Approach */}
+              <div className="p-5 rounded-2xl bg-zinc-950/60 border border-zinc-900 space-y-2">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-zinc-400 flex items-center gap-1.5">
+                  <Brain className="w-3.5 h-3.5 text-accent" /> Technical Problem-Solving Approach
+                </h4>
+                <p className="text-xs text-zinc-300 leading-relaxed">
+                  {feedback.interview_feedback.problem_solving_feedback}
+                </p>
+              </div>
+            </div>
+
+            {/* Skills Demonstrated in Discussion */}
+            {feedback.interview_feedback.skills_demonstrated?.length > 0 && (
+              <div className="space-y-2.5">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-zinc-400">
+                  Skills Confirmed During Verbal Interview
+                </h4>
+                <div className="flex flex-wrap gap-2">
+                  {feedback.interview_feedback.skills_demonstrated.map((skill: string, idx: number) => (
+                    <span
+                      key={idx}
+                      className="inline-flex items-center gap-1 text-[11px] font-bold px-3 py-1 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400"
+                    >
+                      <CheckCircle className="w-3 h-3" /> {skill}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Learning Suggestions */}
+            {feedback.interview_feedback.personalized_suggestions?.length > 0 && (
+              <div className="p-4 rounded-xl bg-purple-500/5 border border-purple-500/15 space-y-1.5">
+                <h4 className="text-[11px] font-bold text-purple-300 uppercase tracking-wide">
+                  Suggested Interview Development Areas
+                </h4>
+                <ul className="list-disc list-inside text-xs text-zinc-400 space-y-1">
+                  {feedback.interview_feedback.personalized_suggestions.map((sug: string, idx: number) => (
+                    <li key={idx}>{sug}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Transparency note footer */}
+        <div className="text-center py-4 border-t border-zinc-900/60">
+          <p className="text-[11px] text-zinc-500">
+            ClearHire Candidate Transparency Portal &bull; Internal rubric thresholds and recruiter notes are confidential.
+          </p>
         </div>
 
       </div>

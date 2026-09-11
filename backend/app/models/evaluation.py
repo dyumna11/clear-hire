@@ -11,10 +11,32 @@ class Evaluation(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True, index=True)
 
-    assessment_id: Mapped[int] = mapped_column(
-        ForeignKey("assessments.id"),
+    candidate_id: Mapped[int | None] = mapped_column(
+        ForeignKey("candidates.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
+
+    assessment_id: Mapped[int | None] = mapped_column(
+        ForeignKey("assessments.id", ondelete="CASCADE"),
         unique=True,
-        nullable=False,
+        nullable=True,
+    )
+
+    interview_id: Mapped[int | None] = mapped_column(
+        ForeignKey("interviews.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+
+    sources_used: Mapped[list | None] = mapped_column(
+        JSON,
+        default=list,
+    )
+
+    evidence_summary: Mapped[list | None] = mapped_column(
+        JSON,
+        default=list,
     )
 
     technical_rating: Mapped[float]
@@ -70,7 +92,17 @@ class Evaluation(Base):
         default=datetime.now,
     )
 
+    candidate = relationship(
+        "Candidate",
+        back_populates="evaluations",
+    )
+
     assessment = relationship(
         "Assessment",
         back_populates="evaluation",
+    )
+
+    interview = relationship(
+        "Interview",
+        back_populates="evaluations",
     )
