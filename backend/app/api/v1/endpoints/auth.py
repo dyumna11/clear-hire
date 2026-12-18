@@ -51,7 +51,7 @@ def demo_login(
     from app.core.security import hash_password, create_access_token
     from app.repositories.auth_repository import get_recruiter_by_email
 
-    recruiter = get_recruiter_by_email(db, "dyumna2@example.com")
+    recruiter = get_recruiter_by_email(db, "alice@example.com")
     if not recruiter:
         # Self-healing seeding of the demo company and recruiter
         company = db.query(Company).filter(Company.name == "OpenAI").first()
@@ -67,8 +67,8 @@ def demo_login(
 
         recruiter = Recruiter(
             company_id=company.id,
-            name="Dyumna Negi",
-            email="dyumna2@example.com",
+            name="Alice Bob",
+            email="alice@example.com",
             password_hash=hash_password("password123"),
             role="recruiter"
         )
