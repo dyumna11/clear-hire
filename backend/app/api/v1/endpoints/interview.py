@@ -2,7 +2,9 @@ from typing import List
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.core.database import get_db
+from app.core.rate_limit import rate_limit_by_user
 from app.models.recruiter import Recruiter
 from app.schemas.interview import (
     InterviewCreate,
@@ -70,7 +72,11 @@ def delete_interview(
     return {"message": "Interview deleted successfully"}
 
 
-@router.post("/{interview_id}/analyze", response_model=InterviewResponse)
+@router.post(
+    "/{interview_id}/analyze",
+    response_model=InterviewResponse,
+    dependencies=[Depends(rate_limit_by_user("ai_interview", settings.AI_RATE_LIMIT_PER_MINUTE))],
+)
 def analyze_interview(
     interview_id: int,
     db: Session = Depends(get_db),

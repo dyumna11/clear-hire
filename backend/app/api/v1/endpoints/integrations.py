@@ -1,8 +1,11 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.core.database import get_db
+from app.core.rate_limit import rate_limit_by_user
 from app.models.recruiter import Recruiter
+from app.models.campaign import Campaign
 from app.models.candidate import Candidate
 from app.models.assessment import Assessment
 from app.models.external_assessment import ExternalAssessment
@@ -20,31 +23,72 @@ from app.services.ai_evaluation_service import (
 router = APIRouter(prefix="/integrations", tags=["Integrations"])
 
 
+def _get_owned_external_assessment(
+    db: Session,
+    assessment_id: int,
+    company_id: int,
+) -> tuple[ExternalAssessment, Assessment]:
+    row = (
+        db.query(ExternalAssessment, Assessment)
+        .join(Assessment, ExternalAssessment.assessment_id == Assessment.id)
+        .join(Candidate, Assessment.candidate_id == Candidate.id)
+        .join(Campaign, Candidate.campaign_id == Campaign.id)
+        .filter(
+            ExternalAssessment.assessment_id == assessment_id,
+            Campaign.company_id == company_id,
+        )
+        .first()
+    )
+    if not row:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="External assessment not found",
+        )
+    return row[0], row[1]
+
+
 @router.post("/assessment", response_model=AssessmentResponse)
 def import_assessment(
     import_data: ExternalAssessmentImport,
     db: Session = Depends(get_db),
     recruiter: Recruiter = Depends(get_current_recruiter),
 ):
-    # Resolve candidate: either by candidate_id or by campaign_id + email
+    # Resolve candidate scoped strictly to the authenticated recruiter's company
     if import_data.candidate_id:
         candidate = (
             db.query(Candidate)
-            .filter(Candidate.id == import_data.candidate_id)
+            .join(Campaign, Candidate.campaign_id == Campaign.id)
+            .filter(
+                Candidate.id == import_data.candidate_id,
+                Campaign.company_id == recruiter.company_id,
+            )
             .first()
         )
     elif import_data.campaign_id and import_data.candidate_email:
+        campaign = (
+            db.query(Campaign)
+            .filter(
+                Campaign.id == import_data.campaign_id,
+                Campaign.company_id == recruiter.company_id,
+            )
+            .first()
+        )
+        if not campaign:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Campaign not found",
+            )
         candidate = (
             db.query(Candidate)
             .filter(
-                Candidate.campaign_id == import_data.campaign_id,
+                Candidate.campaign_id == campaign.id,
                 Candidate.email == import_data.candidate_email,
             )
             .first()
         )
         if not candidate:
             candidate = Candidate(
-                campaign_id=import_data.campaign_id,
+                campaign_id=campaign.id,
                 name=import_data.candidate_name,
                 email=import_data.candidate_email,
                 status="Pending",
@@ -145,42 +189,29 @@ def get_external_assessment(
     db: Session = Depends(get_db),
     recruiter: Recruiter = Depends(get_current_recruiter),
 ):
-    ext_assess = (
-        db.query(ExternalAssessment)
-        .filter(ExternalAssessment.assessment_id == assessment_id)
-        .first()
+    ext_assess, _ = _get_owned_external_assessment(
+        db,
+        assessment_id,
+        recruiter.company_id,
     )
-    if not ext_assess:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="External assessment details not found for this assessment",
-        )
     return ext_assess
 
 
-@router.post("/assessment/{assessment_id}/generate-questions", response_model=ExternalAssessmentResponse)
+@router.post(
+    "/assessment/{assessment_id}/generate-questions",
+    response_model=ExternalAssessmentResponse,
+    dependencies=[Depends(rate_limit_by_user("ai_questions", settings.AI_RATE_LIMIT_PER_MINUTE))],
+)
 def generate_questions_api(
     assessment_id: int,
     db: Session = Depends(get_db),
     recruiter: Recruiter = Depends(get_current_recruiter),
 ):
-    ext_assess = (
-        db.query(ExternalAssessment)
-        .filter(ExternalAssessment.assessment_id == assessment_id)
-        .first()
+    ext_assess, assessment = _get_owned_external_assessment(
+        db,
+        assessment_id,
+        recruiter.company_id,
     )
-    if not ext_assess:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="External assessment not found",
-        )
-
-    assessment = db.query(Assessment).filter(Assessment.id == assessment_id).first()
-    if not assessment:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Assessment not found",
-        )
 
     # Call Gemini evaluation
     res = generate_interview_questions(assessment, ext_assess)
@@ -193,29 +224,21 @@ def generate_questions_api(
     return ext_assess
 
 
-@router.post("/assessment/{assessment_id}/generate-report", response_model=ExternalAssessmentResponse)
+@router.post(
+    "/assessment/{assessment_id}/generate-report",
+    response_model=ExternalAssessmentResponse,
+    dependencies=[Depends(rate_limit_by_user("ai_report", settings.AI_RATE_LIMIT_PER_MINUTE))],
+)
 def generate_report_api(
     assessment_id: int,
     db: Session = Depends(get_db),
     recruiter: Recruiter = Depends(get_current_recruiter),
 ):
-    ext_assess = (
-        db.query(ExternalAssessment)
-        .filter(ExternalAssessment.assessment_id == assessment_id)
-        .first()
+    ext_assess, assessment = _get_owned_external_assessment(
+        db,
+        assessment_id,
+        recruiter.company_id,
     )
-    if not ext_assess:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="External assessment not found",
-        )
-
-    assessment = db.query(Assessment).filter(Assessment.id == assessment_id).first()
-    if not assessment:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Assessment not found",
-        )
 
     # Call Gemini evaluation
     res = generate_recruiter_report(assessment, ext_assess)

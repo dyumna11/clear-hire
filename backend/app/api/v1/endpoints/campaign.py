@@ -1,7 +1,9 @@
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, File, UploadFile
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.core.database import get_db
+from app.core.rate_limit import rate_limit_by_user
 from app.models.recruiter import Recruiter
 from app.schemas.campaign import (
     CampaignCreate,
@@ -10,6 +12,10 @@ from app.schemas.campaign import (
     RubricUpdate,
 )
 from app.services.auth_service import get_current_recruiter
+from app.services.campaign_import_service import (
+    bulk_import_assessments_service,
+    get_campaign_comparison_service,
+)
 from app.services.campaign_service import (
     create_campaign_service,
     get_campaign_service,
@@ -111,6 +117,7 @@ def delete_campaign(
 @router.post(
     "/{campaign_id}/generate-rubric",
     response_model=CampaignResponse,
+    dependencies=[Depends(rate_limit_by_user("ai_rubric", settings.AI_RATE_LIMIT_PER_MINUTE))],
 )
 def generate_rubric(
     campaign_id: int,
@@ -155,4 +162,34 @@ def approve_rubric(
         db,
         campaign_id,
         recruiter,
+    )
+
+
+@router.post("/{campaign_id}/import-assessments")
+async def import_campaign_assessments(
+    campaign_id: int,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    recruiter: Recruiter = Depends(get_current_recruiter),
+):
+    raw_bytes = await file.read()
+    return bulk_import_assessments_service(
+        db=db,
+        campaign_id=campaign_id,
+        recruiter=recruiter,
+        filename=file.filename or "",
+        raw_bytes=raw_bytes,
+    )
+
+
+@router.get("/{campaign_id}/comparison")
+def get_campaign_comparison(
+    campaign_id: int,
+    db: Session = Depends(get_db),
+    recruiter: Recruiter = Depends(get_current_recruiter),
+):
+    return get_campaign_comparison_service(
+        db=db,
+        campaign_id=campaign_id,
+        recruiter=recruiter,
     )

@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef, useMemo } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import {
   LayoutDashboard,
@@ -21,10 +21,17 @@ import {
   Trash2,
   Layers,
   Check,
-  Mic
+  Mic,
+  HelpCircle,
+  RotateCcw,
+  UploadCloud,
+  Download
 } from 'lucide-react'
 import CreateCampaignModal from './CreateCampaignModal'
 import ThemeToggle from './ThemeToggle'
+import ProductTour, { type TourStep } from './ProductTour'
+import CampaignComparisonSection, { type CampaignComparisonData } from './CampaignComparisonSection'
+import SecurityPrivacyView from './SecurityPrivacyView'
 import { api } from '../utils/api'
 
 interface RecruiterDashboardProps {
@@ -46,7 +53,7 @@ export default function RecruiterDashboard({
   const [isModalOpen, setIsModalOpen] = useState(false)
 
   // Subview routing
-  const [subView, setSubView] = useState<'overview' | 'campaigns' | 'candidates' | 'campaign-detail' | 'candidate-detail'>('overview')
+  const [subView, setSubView] = useState<'overview' | 'campaigns' | 'candidates' | 'campaign-detail' | 'candidate-detail' | 'security'>('overview')
 
   // Auth States
   const [token, setToken] = useState<string | null>(localStorage.getItem('token'))
@@ -89,11 +96,21 @@ export default function RecruiterDashboard({
   const [editPreferredSkills, setEditPreferredSkills] = useState('')
   const [editGuidelines, setEditGuidelines] = useState('')
 
-  // Add Candidate States
-  const [newCandName, setNewCandName] = useState('')
-  const [newCandEmail, setNewCandEmail] = useState('')
-  const [newCandResume, setNewCandResume] = useState('')
-  const [addingCand, setAddingCand] = useState(false)
+  // Bulk Assessment Import & Comparison States
+  const [importFile, setImportFile] = useState<File | null>(null)
+  const [importingBulk, setImportingBulk] = useState(false)
+  const [importDragging, setImportDragging] = useState(false)
+  const [importSummary, setImportSummary] = useState<{
+    imported_candidates: number
+    created_assessments: number
+    updated_assessments: number
+    skipped_rows: number
+    errors: string[]
+  } | null>(null)
+  const [importError, setImportError] = useState<string | null>(null)
+  const [campaignComparison, setCampaignComparison] = useState<CampaignComparisonData | null>(null)
+  const [comparisonLoading, setComparisonLoading] = useState(false)
+  const importFileInputRef = useRef<HTMLInputElement | null>(null)
 
   // Add Assessment States
   const [newRound, setNewRound] = useState('Technical Round 1')
@@ -119,6 +136,18 @@ export default function RecruiterDashboard({
   // Notifications dropdown simulation
   const [showNotifications, setShowNotifications] = useState(false)
   const [showProfileMenu, setShowProfileMenu] = useState(false)
+  const [showHelpMenu, setShowHelpMenu] = useState(false)
+
+  // Progressive Onboarding Walkthrough States
+  const [activeTourStepIndex, setActiveTourStepIndex] = useState<number | null>(null)
+  const [onboardingReady, setOnboardingReady] = useState(false)
+  const [onboardingStatus, setOnboardingStatus] = useState<'not_started' | 'in_progress' | 'completed' | 'skipped'>('not_started')
+  const [onboardingStep, setOnboardingStep] = useState(0)
+  const [campaignsLoadedOnce, setCampaignsLoadedOnce] = useState(false)
+  const onboardingInitializedRef = useRef(false)
+  const dismissedThisVisitRef = useRef(false)
+  const prevSubViewRef = useRef<typeof subView>('overview')
+  const stepTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const notifications = [
     { text: 'Alex Rivera viewed transparency report', time: '10 min ago' },
     { text: 'Sarah Jenkins accepted offer letter', time: '4 hours ago' },
@@ -130,6 +159,7 @@ export default function RecruiterDashboard({
     { name: 'Dashboard', icon: <LayoutDashboard className="w-4 h-4" />, view: 'overview' as const },
     { name: 'Campaigns', icon: <FolderOpen className="w-4 h-4" />, view: 'campaigns' as const },
     { name: 'Candidates', icon: <Users className="w-4 h-4" />, view: 'candidates' as const },
+    { name: 'Security & Privacy', icon: <ShieldCheck className="w-4 h-4" />, view: 'security' as const },
   ]
 
   // Recruiter info sync on startup
@@ -145,6 +175,119 @@ export default function RecruiterDashboard({
         })
     }
   }, [token])
+
+  // Clean up any pending onboarding timer on unmount
+  useEffect(() => {
+    return () => {
+      if (stepTimerRef.current) {
+        clearTimeout(stepTimerRef.current)
+        stepTimerRef.current = null
+      }
+    }
+  }, [])
+
+  // Initialize per-user onboarding progress from backend (authoritative across devices) + localStorage fallback
+  useEffect(() => {
+    if (!token || !recruiterInfo || !campaignsLoadedOnce || onboardingInitializedRef.current) {
+      return
+    }
+    onboardingInitializedRef.current = true
+
+    const storageKey = `clearhire_onboarding_${recruiterInfo.id}`
+    const serverStatus = recruiterInfo.onboarding_status as 'not_started' | 'in_progress' | 'completed' | 'skipped' | undefined
+    const serverStep = typeof recruiterInfo.onboarding_step === 'number' ? recruiterInfo.onboarding_step : 0
+
+    let localState: { status?: string; step?: number } | null = null
+    try {
+      const raw = localStorage.getItem(storageKey)
+      if (raw) localState = JSON.parse(raw)
+    } catch {
+      localState = null
+    }
+
+    const effectiveStatus = (
+      serverStatus && serverStatus !== 'not_started'
+        ? serverStatus
+        : localState?.status || serverStatus || 'not_started'
+    ) as 'not_started' | 'in_progress' | 'completed' | 'skipped'
+
+    const effectiveStep =
+      serverStatus === 'in_progress' || serverStatus === 'completed'
+        ? serverStep
+        : typeof localState?.step === 'number'
+        ? localState.step
+        : 0
+
+    setOnboardingStatus(effectiveStatus)
+    setOnboardingStep(Math.max(0, Math.min(effectiveStep, 6)))
+    setOnboardingReady(true)
+  }, [token, recruiterInfo, campaignsLoadedOnce])
+
+  // Progressive 6-step onboarding trigger: shows only the step matching the user's current stage
+  // as they advance through ClearHire.
+  useEffect(() => {
+    if (prevSubViewRef.current !== subView) {
+      prevSubViewRef.current = subView
+      dismissedThisVisitRef.current = false
+    }
+
+    if (!onboardingReady || campaignsLoading || isModalOpen || activeTourStepIndex !== null) {
+      return
+    }
+    if (onboardingStatus === 'completed' || onboardingStatus === 'skipped') {
+      return
+    }
+    if (dismissedThisVisitRef.current) {
+      return
+    }
+
+    let nextStep: number | null = null
+    if (subView === 'overview' || subView === 'campaigns') {
+      if (subView === 'overview' && onboardingStep <= 0) {
+        nextStep = 0
+      } else if (onboardingStep <= 1) {
+        nextStep = 1
+      }
+    } else if (subView === 'campaign-detail' && selectedCampaignDetail) {
+      if (onboardingStep <= 2) {
+        nextStep = 2
+      } else if (onboardingStep === 3 && candidatesList.length > 0) {
+        nextStep = 3
+      }
+    } else if (subView === 'candidate-detail' && selectedCandidateDetail) {
+      if (onboardingStep <= 4) {
+        nextStep = 4
+      } else if (onboardingStep === 5 && shareTokenText) {
+        nextStep = 5
+      }
+    }
+
+    if (nextStep === null) return
+
+    if (stepTimerRef.current) clearTimeout(stepTimerRef.current)
+    stepTimerRef.current = setTimeout(() => {
+      setActiveTourStepIndex(nextStep)
+    }, 300)
+
+    return () => {
+      if (stepTimerRef.current) {
+        clearTimeout(stepTimerRef.current)
+        stepTimerRef.current = null
+      }
+    }
+  }, [
+    onboardingReady,
+    onboardingStatus,
+    onboardingStep,
+    subView,
+    campaignsLoading,
+    isModalOpen,
+    activeTourStepIndex,
+    selectedCampaignDetail,
+    selectedCandidateDetail,
+    candidatesList.length,
+    shareTokenText,
+  ])
 
   useEffect(() => {
     if (demoTriggered) {
@@ -199,17 +342,120 @@ export default function RecruiterDashboard({
       setToken(localStorage.getItem('token'))
       setSubView('overview')
     } catch (err: any) {
-      setAuthError(err.message || 'Demo login failed')
+      localStorage.removeItem('token')
+      setAuthError(err.message || 'Demo login failed. Please try again.')
     } finally {
       setAuthLoading(false)
     }
   }
 
   const handleLogout = () => {
+    if (stepTimerRef.current) {
+      clearTimeout(stepTimerRef.current)
+      stepTimerRef.current = null
+    }
     localStorage.removeItem('token')
+    onboardingInitializedRef.current = false
+    dismissedThisVisitRef.current = false
+    setOnboardingReady(false)
+    setOnboardingStatus('not_started')
+    setOnboardingStep(0)
+    setCampaignsLoadedOnce(false)
+    setActiveTourStepIndex(null)
+    setShowHelpMenu(false)
     setToken(null)
     setRecruiterInfo(null)
     onGoToHome()
+  }
+
+  const persistOnboarding = (
+    status: 'not_started' | 'in_progress' | 'completed' | 'skipped',
+    step: number
+  ) => {
+    setOnboardingStatus(status)
+    setOnboardingStep(step)
+    const recruiterId = recruiterInfo?.id
+    if (recruiterId) {
+      try {
+        localStorage.setItem(
+          `clearhire_onboarding_${recruiterId}`,
+          JSON.stringify({ status, step })
+        )
+      } catch {
+        // ignore storage quota errors
+      }
+      setRecruiterInfo((prev: any) =>
+        prev ? { ...prev, onboarding_status: status, onboarding_step: step } : prev
+      )
+    }
+    api.updateOnboarding(status, step).catch((err) => {
+      console.warn('Could not sync onboarding progress to server:', err)
+    })
+  }
+
+  const handleRestartTour = () => {
+    setShowHelpMenu(false)
+    setIsModalOpen(false)
+    dismissedThisVisitRef.current = false
+    setSubView('overview')
+    persistOnboarding('not_started', 0)
+    setActiveTourStepIndex(0)
+  }
+
+  const handleOpenTourStep = async (stepIndex: number) => {
+    setShowHelpMenu(false)
+    setIsModalOpen(false)
+    dismissedThisVisitRef.current = false
+
+    if (stepIndex === 0 || stepIndex === 1) {
+      setSubView('overview')
+      setActiveTourStepIndex(stepIndex)
+      return
+    }
+    if (stepIndex === 2 || stepIndex === 3) {
+      await ensureCampaignForTour()
+      setActiveTourStepIndex(stepIndex)
+      return
+    }
+    if (stepIndex === 4 || stepIndex === 5) {
+      await ensureCandidateForTour()
+      setActiveTourStepIndex(stepIndex)
+    }
+  }
+
+  const handleTourAcknowledge = (stepIndex: number) => {
+    setActiveTourStepIndex(null)
+    const nextProgress = Math.max(onboardingStep, stepIndex + 1)
+
+    if (stepIndex >= 5) {
+      dismissedThisVisitRef.current = true
+      persistOnboarding('completed', 6)
+      return
+    }
+
+    persistOnboarding('in_progress', nextProgress)
+
+    // Pair action-guiding steps cleanly on the same page:
+    // Step 1 (Dashboard) -> Step 2 (Manage button)
+    // Step 3 (Add Candidate) -> Step 4 (Open Detail button)
+    if (stepIndex === 0 && (subView === 'overview' || subView === 'campaigns')) {
+      dismissedThisVisitRef.current = false
+      setTimeout(() => setActiveTourStepIndex(1), 220)
+      return
+    }
+    if (stepIndex === 2 && subView === 'campaign-detail' && candidatesList.length > 0) {
+      dismissedThisVisitRef.current = false
+      setTimeout(() => setActiveTourStepIndex(3), 220)
+      return
+    }
+
+    dismissedThisVisitRef.current = true
+  }
+
+  const handleTourSkip = (stepIndex: number) => {
+    setActiveTourStepIndex(null)
+    dismissedThisVisitRef.current = true
+    persistOnboarding('skipped', Math.max(onboardingStep, stepIndex))
   }
 
   const loadCampaigns = async () => {
@@ -218,8 +464,12 @@ export default function RecruiterDashboard({
       const data = await api.getCampaigns()
       setCampaigns(data)
       setIsEmptyState(data.length === 0)
+      setCampaignsLoadedOnce(true)
+      return data as any[]
     } catch (err) {
       console.error(err)
+      setCampaignsLoadedOnce(true)
+      return [] as any[]
     } finally {
       setCampaignsLoading(false)
     }
@@ -240,7 +490,11 @@ export default function RecruiterDashboard({
       const detail = await api.getCampaign(campaignId)
       setSelectedCampaignDetail(detail)
       setSelectedCampaignId(campaignId)
-      await loadCampaignCandidates(campaignId)
+      const candidates = await loadCampaignCandidates(campaignId)
+      setImportSummary(null)
+      setImportError(null)
+      setImportFile(null)
+      await loadCampaignComparison(campaignId)
       
       // Initialize rubric edit state
       if (detail.evaluation_rubric) {
@@ -257,8 +511,10 @@ export default function RecruiterDashboard({
       }
       
       setSubView('campaign-detail')
+      return { detail, candidates }
     } catch (err) {
       console.error(err)
+      return null
     }
   }
 
@@ -266,30 +522,74 @@ export default function RecruiterDashboard({
     try {
       const candidates = await api.getCandidates(campaignId)
       setCandidatesList(candidates)
+      return candidates as any[]
     } catch (err) {
       console.error(err)
+      return [] as any[]
     }
   }
 
-  const handleAddCandidate = async (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!selectedCampaignId) return
-    setAddingCand(true)
+  const loadCampaignComparison = async (campaignId: number) => {
+    setComparisonLoading(true)
     try {
-      await api.createCandidate({
-        campaign_id: selectedCampaignId,
-        name: newCandName,
-        email: newCandEmail,
-        resume_url: newCandResume
-      })
-      setNewCandName('')
-      setNewCandEmail('')
-      setNewCandResume('')
-      await loadCampaignCandidates(selectedCampaignId)
-    } catch (err: any) {
-      alert(err.message || 'Failed to add candidate')
+      const data = await api.getCampaignComparison(campaignId)
+      setCampaignComparison(data)
+      return data as CampaignComparisonData
+    } catch (err) {
+      console.error('Failed to load campaign comparison:', err)
+      return null
     } finally {
-      setAddingCand(false)
+      setComparisonLoading(false)
+    }
+  }
+
+  const SAMPLE_ASSESSMENT_CSV = [
+    'name,email,coding_score,mcq_score,problem_solving_score,communication_score,overall_score,assessment_round,resume_url',
+    'Elena Rostova,elena.rostova@example.com,89,84,91,86,88,Online Assessment,https://example.com/resumes/elena.pdf',
+    'Devon Brooks,devon.brooks@example.com,76,82,78,84,80,Online Assessment,',
+    'Kiran Patel,kiran.patel@example.com,92,90,94,81,89,Online Assessment,https://example.com/resumes/kiran.pdf',
+  ].join('\n')
+
+  const handleDownloadSampleCsv = () => {
+    const blob = new Blob([SAMPLE_ASSESSMENT_CSV], { type: 'text/csv;charset=utf-8;' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = 'clearhire_sample_assessments.csv'
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    URL.revokeObjectURL(url)
+  }
+
+  const handleLoadSampleCsv = () => {
+    const sampleFile = new File([SAMPLE_ASSESSMENT_CSV], 'clearhire_sample_assessments.csv', {
+      type: 'text/csv',
+    })
+    setImportFile(sampleFile)
+    setImportError(null)
+    setImportSummary(null)
+  }
+
+  const handleBulkImport = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!selectedCampaignId || !importFile) return
+    setImportingBulk(true)
+    setImportError(null)
+    setImportSummary(null)
+    try {
+      const result = await api.importCampaignAssessments(selectedCampaignId, importFile)
+      setImportSummary(result)
+      setImportFile(null)
+      if (importFileInputRef.current) importFileInputRef.current.value = ''
+      await Promise.all([
+        loadCampaignCandidates(selectedCampaignId),
+        loadCampaignComparison(selectedCampaignId),
+      ])
+    } catch (err: any) {
+      setImportError(err.message || 'Bulk import failed. Please check your file format.')
+    } finally {
+      setImportingBulk(false)
     }
   }
 
@@ -352,12 +652,20 @@ export default function RecruiterDashboard({
     }
   }
 
-  const viewCandidateDetail = async (candidateId: number) => {
+  const viewCandidateDetail = async (
+    candidateId: number,
+    candidateOverride?: any,
+    campaignDetailOverride?: any
+  ) => {
     try {
-      // Find candidate in candidatesList
-      const candidateObj = candidatesList.find(c => c.id === candidateId)
+      // Find candidate in override or candidatesList
+      const candidateObj = candidateOverride || candidatesList.find(c => c.id === candidateId)
       setSelectedCandidateDetail(candidateObj)
       setSelectedCandidateId(candidateId)
+      if (campaignDetailOverride) {
+        setSelectedCampaignDetail(campaignDetailOverride)
+        setSelectedCampaignId(campaignDetailOverride.id)
+      }
       setShareTokenText('')
       setInterviewError(null)
       
@@ -656,12 +964,114 @@ Candidate: At 10x volume, relational databases wouldn't scale cost-effectively f
       }
       setShareTokenText(tokenLink)
       localStorage.setItem('candidate_feedback_token', data.token)
+      // Trigger Step 6 right after the share link is generated
+      if (
+        onboardingStatus !== 'completed' &&
+        onboardingStatus !== 'skipped' &&
+        onboardingStep <= 5
+      ) {
+        dismissedThisVisitRef.current = false
+        setTimeout(() => setActiveTourStepIndex(5), 300)
+      }
     } catch (err: any) {
       alert(err.message || 'Failed to generate token')
     } finally {
       setGeneratingShareToken(false)
     }
   }
+
+  const ensureCampaignForTour = async () => {
+    const list = campaigns.length > 0 ? campaigns : await loadCampaigns()
+    if (!list || list.length === 0) {
+      setSubView('campaigns')
+      return null
+    }
+    const targetCampaignId =
+      selectedCampaignId && list.some((c: any) => c.id === selectedCampaignId)
+        ? selectedCampaignId
+        : list[0].id
+    return viewCampaignDetail(targetCampaignId)
+  }
+
+  const ensureCandidateForTour = async () => {
+    const campaignResult = await ensureCampaignForTour()
+    if (!campaignResult || campaignResult.candidates.length === 0) return null
+    const targetCandidate =
+      selectedCandidateId && campaignResult.candidates.some((c: any) => c.id === selectedCandidateId)
+        ? campaignResult.candidates.find((c: any) => c.id === selectedCandidateId)
+        : campaignResult.candidates[0]
+    await viewCandidateDetail(targetCandidate.id, targetCandidate, campaignResult.detail)
+    return targetCandidate
+  }
+
+  const tourSteps = useMemo<TourStep[]>(
+    () => [
+      {
+        id: 'dashboard-overview',
+        title: 'Your Recruiter Dashboard',
+        description:
+          'Welcome to ClearHire! Track your hiring campaigns, monitor funnel progression, and create new roles from here.',
+        selector: '[data-tour="dashboard-overview"]',
+        nextHint: 'Next: Click Manage on a campaign to inspect its rubric and candidates.',
+        placement: 'bottom',
+      },
+      {
+        id: 'manage-campaign',
+        title: 'Click Manage to Open a Campaign',
+        description:
+          'Click Manage on any campaign row to open its workspace, review or approve the AI evaluation rubric, and manage applicants.',
+        selector: '[data-tour="manage-campaign-btn"]',
+        fallbackSelectors: ['[data-tour="create-campaign-btn"]', '[data-tour="dashboard-overview"]'],
+        nextHint: 'Click Manage on a campaign to continue to Step 3.',
+        placement: 'left',
+      },
+      {
+        id: 'import-assessments',
+        title: 'Import Assessment Scores',
+        description:
+          'Bulk import candidates and assessment scores from CSV, Excel (.xlsx), or JSON instead of adding candidates one by one. Re-importing the same file updates scores cleanly without duplicates.',
+        selector: '[data-tour="add-candidate-panel"]',
+        fallbackSelectors: ['[data-tour="candidates-list-panel"]', '[data-tour="create-campaign-btn"]'],
+        nextHint: 'Next: Compare all candidates below and click Open Detail on any row.',
+        placement: 'bottom',
+      },
+      {
+        id: 'open-candidate-detail',
+        title: 'Click Open Detail on a Candidate',
+        description:
+          'Click Open Detail to view this candidate’s assessment marks, interview transcript, AI rubric evaluation, and shareable feedback options.',
+        selector: '[data-tour="open-candidate-detail-btn"]',
+        fallbackSelectors: ['[data-tour="candidates-list-panel"]'],
+        nextHint: 'Click Open Detail to continue to Step 5.',
+        placement: 'left',
+      },
+      {
+        id: 'view-evaluation-result',
+        title: 'Evaluation Result Generated Below',
+        description:
+          'The candidate’s evaluation result has been generated below — scroll down to review the AI recommendation, rubric match %, strengths, weaknesses, and reasoning. Click "Get Secure Share Link" when you’re ready to share feedback.',
+        selector: '[data-tour="share-feedback-btn"]',
+        fallbackSelectors: [
+          '[data-tour="evaluation-panel"]',
+          '[data-tour="evidence-sources-bar"]',
+          '[data-tour="assessment-marks-panel"]',
+        ],
+        nextHint: 'Click "Get Secure Share Link" to unlock the final step.',
+        placement: 'top',
+      },
+      {
+        id: 'share-feedback-link',
+        title: 'Share & Open Feedback Link',
+        description:
+          'Your secure feedback link is ready! This link can be sent to the candidate and opened by copy-pasting the same URL into a browser. It expires automatically in 7 days and keeps your private recruiter notes hidden.',
+        selector: '[data-tour="share-link-box"]',
+        fallbackSelectors: ['[data-tour="share-feedback-btn"]', '[data-tour="help-menu-btn"]'],
+        nextHint: 'You can replay any tip anytime from the Help button.',
+        placement: 'top',
+      },
+    ],
+    []
+  )
 
   // Auth Screen Render
   if (!token) {
@@ -693,7 +1103,7 @@ Candidate: At 10x volume, relational databases wouldn't scale cost-effectively f
             <div className={`p-3.5 rounded-xl text-xs font-semibold border ${
               authError.includes('successful')
                 ? 'bg-accent/5 border-accent/15 text-accent'
-                : 'bg-red-500/5 border-red-500/10 text-red-505'
+                : 'bg-red-500/5 border-red-500/10 text-red-500'
             }`}>
               {authError}
             </div>
@@ -842,6 +1252,21 @@ Candidate: At 10x volume, relational databases wouldn't scale cost-effectively f
               </button>
             ))}
           </div>
+
+          {/* Help & Tour trigger */}
+          <div className="pt-4 border-t border-gray-100 dark:border-zinc-900 space-y-1.5">
+            <span className="text-[10px] font-bold text-zinc-400 dark:text-zinc-500 uppercase tracking-widest block px-3 mb-2">
+              Support
+            </span>
+            <button
+              type="button"
+              onClick={handleRestartTour}
+              className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-semibold text-zinc-500 dark:text-zinc-400 hover:bg-zinc-50 dark:hover:bg-zinc-900/60 hover:text-primary transition-colors text-left cursor-pointer"
+            >
+              <HelpCircle className="w-4 h-4" />
+              <span>Help & Product Tour</span>
+            </button>
+          </div>
         </div>
 
         {/* Profile / Footer */}
@@ -882,6 +1307,99 @@ Candidate: At 10x volume, relational databases wouldn't scale cost-effectively f
 
           {/* Right Header items */}
           <div className="flex items-center gap-3">
+            {/* Help / Restart Tour */}
+            <div className="relative">
+              <button
+                data-tour="help-menu-btn"
+                onClick={() => {
+                  setShowHelpMenu(!showHelpMenu)
+                  setShowNotifications(false)
+                  setShowProfileMenu(false)
+                }}
+                type="button"
+                className="p-2.5 rounded-xl border border-gray-200/60 dark:border-white/10 bg-white/60 dark:bg-zinc-900/60 text-zinc-700 dark:text-zinc-300 hover:border-primary/30 hover:text-primary transition-all cursor-pointer"
+                aria-label="Help and product tour"
+                title="Help & Product Tour"
+              >
+                <HelpCircle className="w-4 h-4" />
+              </button>
+
+              <AnimatePresence>
+                {showHelpMenu && (
+                  <>
+                    <div className="fixed inset-0 z-30" onClick={() => setShowHelpMenu(false)} />
+                    <motion.div
+                      initial={{ opacity: 0, y: 10, scale: 0.95 }}
+                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      exit={{ opacity: 0, y: 10, scale: 0.95 }}
+                      transition={{ duration: 0.2 }}
+                      className="absolute right-0 mt-2 w-72 rounded-2xl border border-gray-150 dark:border-zinc-900 bg-white dark:bg-zinc-950 shadow-premium p-4 z-40 text-left space-y-3"
+                    >
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between">
+                          <h4 className="text-xs font-bold text-zinc-400 dark:text-zinc-500 uppercase tracking-wider">
+                            Help & Onboarding
+                          </h4>
+                          <span className="text-[10px] font-bold text-primary">
+                            {onboardingStatus === 'completed' ? 6 : Math.min(onboardingStep, 6)}/6
+                          </span>
+                        </div>
+                        <p className="text-xs text-zinc-600 dark:text-zinc-300 leading-relaxed">
+                          Tips appear step-by-step as you explore ClearHire. Jump to any step below or restart from the beginning.
+                        </p>
+                      </div>
+
+                      <div className="space-y-1 border-t border-gray-100 dark:border-zinc-900/60 pt-2.5">
+                        {tourSteps.map((s, idx) => {
+                          const done = onboardingStatus === 'completed' || idx < onboardingStep
+                          return (
+                            <button
+                              key={s.id}
+                              type="button"
+                              onClick={() => handleOpenTourStep(idx)}
+                              className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-[11px] font-medium hover:bg-zinc-50 dark:hover:bg-zinc-900/60 transition-colors text-left cursor-pointer"
+                            >
+                              <span className={`w-4 h-4 rounded-full flex items-center justify-center flex-shrink-0 border text-[9px] font-bold ${
+                                done
+                                  ? 'bg-accent/15 border-accent/30 text-accent'
+                                  : 'bg-zinc-100 dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800 text-zinc-400'
+                              }`}>
+                                {done ? <Check className="w-2.5 h-2.5" /> : idx + 1}
+                              </span>
+                              <span className={done ? 'text-zinc-400 line-through' : 'text-zinc-700 dark:text-zinc-200'}>
+                                {s.title}
+                              </span>
+                            </button>
+                          )
+                        })}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowHelpMenu(false)
+                          setSubView('security')
+                        }}
+                        className="w-full inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl border border-gray-200 dark:border-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-900 text-zinc-700 dark:text-zinc-200 text-xs font-semibold transition-all cursor-pointer"
+                      >
+                        <ShieldCheck className="w-3.5 h-3.5 text-accent" />
+                        Security & Privacy Center
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={handleRestartTour}
+                        className="w-full inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl bg-primary hover:bg-primary-hover text-white text-xs font-bold shadow-sm transition-all cursor-pointer"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        Restart Product Tour
+                      </button>
+                    </motion.div>
+                  </>
+                )}
+              </AnimatePresence>
+            </div>
+
             <ThemeToggle darkMode={darkMode} toggleDarkMode={toggleDarkMode} />
 
             {/* Notifications */}
@@ -986,7 +1504,10 @@ Candidate: At 10x volume, relational databases wouldn't scale cost-effectively f
             /* OVERVIEW SCREEN */
             <>
               {/* Top Greeting row */}
-              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+              <div
+                data-tour="dashboard-overview"
+                className="flex flex-col md:flex-row md:items-center justify-between gap-4 rounded-2xl p-1"
+              >
                 <div>
                   <h2 className="text-2xl font-display font-extrabold text-zinc-900 dark:text-white">
                     Welcome back, {recruiterInfo?.name || 'Recruiter'} 👋
@@ -1055,7 +1576,7 @@ Candidate: At 10x volume, relational databases wouldn't scale cost-effectively f
                             </tr>
                           </thead>
                           <tbody>
-                            {campaigns.map((camp) => (
+                            {campaigns.map((camp, idx) => (
                               <tr key={camp.id} className="border-b border-gray-50 dark:border-zinc-900/60 hover:bg-zinc-50/50 dark:hover:bg-zinc-900/20 transition-colors">
                                 <td className="py-3.5 font-semibold text-zinc-800 dark:text-zinc-200">{camp.title}</td>
                                 <td className="py-3.5 text-zinc-550 dark:text-zinc-400">{camp.department}</td>
@@ -1071,6 +1592,7 @@ Candidate: At 10x volume, relational databases wouldn't scale cost-effectively f
                                 <td className="py-3.5 font-mono text-zinc-650 dark:text-zinc-400">v{camp.rubric_version || 0}</td>
                                 <td className="py-3.5">
                                   <button
+                                    data-tour={idx === 0 ? 'manage-campaign-btn' : undefined}
                                     onClick={() => viewCampaignDetail(camp.id)}
                                     className="text-[10px] font-bold text-primary hover:underline cursor-pointer"
                                   >
@@ -1120,6 +1642,7 @@ Candidate: At 10x volume, relational databases wouldn't scale cost-effectively f
               <div className="flex justify-between items-center">
                 <h3 className="text-lg font-display font-bold text-zinc-900 dark:text-white">Hiring Campaigns</h3>
                 <button
+                  data-tour="create-campaign-btn"
                   onClick={() => setIsModalOpen(true)}
                   className="bg-primary hover:bg-primary-hover text-white text-xs font-bold px-3 py-2 rounded-xl flex items-center gap-1 shadow-md cursor-pointer"
                 >
@@ -1140,7 +1663,7 @@ Candidate: At 10x volume, relational databases wouldn't scale cost-effectively f
                     </tr>
                   </thead>
                   <tbody>
-                    {campaigns.map((camp) => (
+                    {campaigns.map((camp, idx) => (
                       <tr key={camp.id} className="border-b border-gray-50 dark:border-zinc-900/60 hover:bg-zinc-50/50 dark:hover:bg-zinc-900/20 transition-colors">
                         <td className="py-3.5 font-bold text-zinc-800 dark:text-zinc-200">{camp.title}</td>
                         <td className="py-3.5 text-zinc-550 dark:text-zinc-400">{camp.department}</td>
@@ -1157,6 +1680,7 @@ Candidate: At 10x volume, relational databases wouldn't scale cost-effectively f
                         <td className="py-3.5 font-mono text-zinc-600 dark:text-zinc-400">v{camp.rubric_version || 0}</td>
                         <td className="py-3.5">
                           <button
+                            data-tour={idx === 0 ? 'manage-campaign-btn' : undefined}
                             onClick={() => viewCampaignDetail(camp.id)}
                             className="text-xs font-semibold text-primary hover:underline cursor-pointer"
                           >
@@ -1474,112 +1998,138 @@ Candidate: At 10x volume, relational databases wouldn't scale cost-effectively f
                 )}
               </div>
 
-              {/* Candidates list section */}
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 text-left">
-                
-                {/* Left: Candidates table list */}
-                <div className="lg:col-span-8 space-y-4">
-                  <div className="rounded-2xl border border-gray-200/60 dark:border-zinc-900 bg-white dark:bg-zinc-950 p-5 md:p-6 shadow-premium space-y-4">
-                    <h3 className="text-base font-display font-bold text-zinc-900 dark:text-white">
-                      Candidates Applied ({candidatesList.length})
+              {/* Bulk Import Assessment Scores */}
+              <div
+                data-tour="add-candidate-panel"
+                className="rounded-2xl border border-gray-200/60 dark:border-zinc-900 bg-white dark:bg-zinc-950 p-5 md:p-6 shadow-premium space-y-4 text-left"
+              >
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-base font-display font-bold text-zinc-900 dark:text-white flex items-center gap-2">
+                      <UploadCloud className="w-4 h-4 text-primary" />
+                      Import Assessment Scores
                     </h3>
+                    <p className="text-xs text-zinc-400 mt-0.5">
+                      Upload a CSV, Excel (.xlsx), or JSON file to import all candidates and scores in one step.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleLoadSampleCsv}
+                      className="text-[11px] font-bold text-primary bg-primary/10 hover:bg-primary/15 border border-primary/20 px-3 py-1.5 rounded-xl cursor-pointer transition-colors"
+                    >
+                      Load Sample CSV
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleDownloadSampleCsv}
+                      className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-zinc-600 dark:text-zinc-300 border border-gray-200 dark:border-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-900 px-3 py-1.5 rounded-xl cursor-pointer transition-colors"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      Template
+                    </button>
+                  </div>
+                </div>
 
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-xs text-left">
-                        <thead>
-                          <tr className="border-b border-gray-100 dark:border-zinc-900 text-zinc-400 dark:text-zinc-500 pb-2">
-                            <th className="py-2.5 font-bold uppercase tracking-wider">Name</th>
-                            <th className="py-2.5 font-bold uppercase tracking-wider">Email</th>
-                            <th className="py-2.5 font-bold uppercase tracking-wider">Status</th>
-                            <th className="py-2.5 font-bold uppercase tracking-wider">Action</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {candidatesList.map((cand) => (
-                            <tr key={cand.id} className="border-b border-gray-50 dark:border-zinc-900/60 hover:bg-zinc-50/50 dark:hover:bg-zinc-900/20 transition-colors">
-                              <td className="py-3.5 font-bold text-zinc-800 dark:text-zinc-200">{cand.name}</td>
-                              <td className="py-3.5 font-semibold text-zinc-550 dark:text-zinc-400">{cand.email}</td>
-                              <td className="py-3.5">
-                                <span className={`inline-flex px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
-                                  cand.status === 'Evaluated'
-                                    ? 'bg-accent/5 border-accent/15 text-accent'
-                                    : 'bg-zinc-100 text-zinc-500 dark:bg-zinc-900 border-zinc-200'
-                                }`}>
-                                  {cand.status || 'Pending'}
-                                </span>
-                              </td>
-                              <td className="py-3.5">
-                                <button
-                                  onClick={() => viewCandidateDetail(cand.id)}
-                                  className="text-xs font-bold text-primary hover:underline cursor-pointer"
-                                >
-                                  Open Detail
-                                </button>
-                              </td>
-                            </tr>
-                          ))}
-                          {candidatesList.length === 0 && (
-                            <tr>
-                              <td colSpan={4} className="py-8 text-center text-zinc-400 italic">No candidates added yet. Add a candidate using the panel on the right.</td>
-                            </tr>
-                          )}
-                        </tbody>
-                      </table>
+                <form onSubmit={handleBulkImport} className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-center">
+                  <div
+                    onDragOver={(e) => {
+                      e.preventDefault()
+                      setImportDragging(true)
+                    }}
+                    onDragLeave={() => setImportDragging(false)}
+                    onDrop={(e) => {
+                      e.preventDefault()
+                      setImportDragging(false)
+                      const dropped = e.dataTransfer.files?.[0]
+                      if (dropped) {
+                        setImportFile(dropped)
+                        setImportError(null)
+                        setImportSummary(null)
+                      }
+                    }}
+                    onClick={() => importFileInputRef.current?.click()}
+                    className={`lg:col-span-9 rounded-xl border-2 border-dashed px-4 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 cursor-pointer transition-colors ${
+                      importDragging
+                        ? 'border-primary bg-primary/5'
+                        : 'border-gray-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-900/40 hover:border-primary/40'
+                    }`}
+                  >
+                    <input
+                      ref={importFileInputRef}
+                      type="file"
+                      accept=".csv,.xlsx,.xls,.json"
+                      className="hidden"
+                      onChange={(e) => {
+                        const selected = e.target.files?.[0] || null
+                        setImportFile(selected)
+                        setImportError(null)
+                        setImportSummary(null)
+                      }}
+                    />
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-9 h-9 rounded-lg bg-primary/10 text-primary flex items-center justify-center flex-shrink-0">
+                        <FileText className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-zinc-800 dark:text-zinc-200 truncate">
+                          {importFile ? importFile.name : 'Click to upload or drag & drop assessment file'}
+                        </p>
+                        <p className="text-[10px] text-zinc-400">
+                          {importFile
+                            ? `${(importFile.size / 1024).toFixed(1)} KB ready to import`
+                            : 'Expected columns: name, email, coding_score, mcq_score, problem_solving_score, communication_score, overall_score'}
+                        </p>
+                      </div>
                     </div>
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 flex-shrink-0">
+                      CSV · XLSX · JSON
+                    </span>
                   </div>
-                </div>
 
-                {/* Right: Add Candidate Form */}
-                <div className="lg:col-span-4">
-                  <div className="rounded-2xl border border-gray-200/60 dark:border-zinc-900 bg-white dark:bg-zinc-950 p-5 md:p-6 shadow-premium space-y-4">
-                    <h3 className="text-sm font-display font-bold text-zinc-900 dark:text-white">
-                      Add Candidate
-                    </h3>
-                    <form onSubmit={handleAddCandidate} className="space-y-3.5">
-                      <div className="space-y-1">
-                        <label className="text-[9px] font-bold text-zinc-400 uppercase tracking-wide">Candidate Name</label>
-                        <input
-                          type="text"
-                          required
-                          value={newCandName}
-                          onChange={(e) => setNewCandName(e.target.value)}
-                          className="w-full text-xs px-3 py-2 rounded-lg border border-gray-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/50 text-zinc-900 dark:text-white focus:outline-none"
-                          placeholder="Jane Doe"
-                        />
-                      </div>
-                      <div className="space-y-1">
-                        <label className="text-[9px] font-bold text-zinc-400 uppercase tracking-wide">Email Address</label>
-                        <input
-                          type="email"
-                          required
-                          value={newCandEmail}
-                          onChange={(e) => setNewCandEmail(e.target.value)}
-                          className="w-full text-xs px-3 py-2 rounded-lg border border-gray-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/50 text-zinc-900 dark:text-white focus:outline-none"
-                          placeholder="jane@example.com"
-                        />
-                      </div>
-                      <div className="space-y-1">
-                        <label className="text-[9px] font-bold text-zinc-400 uppercase tracking-wide">Resume Link (Optional)</label>
-                        <input
-                          type="url"
-                          value={newCandResume}
-                          onChange={(e) => setNewCandResume(e.target.value)}
-                          className="w-full text-xs px-3 py-2 rounded-lg border border-gray-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/50 text-zinc-900 dark:text-white focus:outline-none"
-                          placeholder="https://example.com/resume.pdf"
-                        />
-                      </div>
-                      <button
-                        type="submit"
-                        disabled={addingCand}
-                        className="w-full bg-primary hover:bg-primary-hover text-white text-xs font-bold py-2.5 rounded-xl transition-all cursor-pointer"
-                      >
-                        {addingCand ? 'Saving...' : 'Add Candidate'}
-                      </button>
-                    </form>
+                  <button
+                    type="submit"
+                    disabled={!importFile || importingBulk}
+                    className="lg:col-span-3 w-full bg-primary hover:bg-primary-hover disabled:opacity-50 text-white text-xs font-bold py-3.5 px-4 rounded-xl transition-all cursor-pointer flex items-center justify-center gap-1.5 shadow-sm"
+                  >
+                    <UploadCloud className="w-4 h-4" />
+                    {importingBulk ? 'Importing...' : 'Import Scores'}
+                  </button>
+                </form>
+
+                {importError && (
+                  <div className="p-3 rounded-xl bg-red-500/5 border border-red-500/15 text-red-500 text-xs font-medium">
+                    {importError}
                   </div>
-                </div>
+                )}
 
+                {importSummary && (
+                  <div className="p-3.5 rounded-xl bg-accent/5 border border-accent/20 text-xs space-y-1">
+                    <p className="font-bold text-accent">
+                      Import complete: {importSummary.imported_candidates} new candidate{importSummary.imported_candidates === 1 ? '' : 's'},{' '}
+                      {importSummary.created_assessments} assessment{importSummary.created_assessments === 1 ? '' : 's'} created,{' '}
+                      {importSummary.updated_assessments} updated
+                      {importSummary.skipped_rows > 0 ? `, ${importSummary.skipped_rows} skipped` : ''}.
+                    </p>
+                    {importSummary.errors?.length > 0 && (
+                      <ul className="list-disc list-inside text-[11px] text-amber-500">
+                        {importSummary.errors.map((err, i) => (
+                          <li key={i}>{err}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
               </div>
+
+              {/* Candidate Comparison (Ranked Table + Side-by-Side Chart) */}
+              <CampaignComparisonSection
+                comparison={campaignComparison}
+                loading={comparisonLoading}
+                darkMode={darkMode}
+                onOpenCandidate={(candId) => viewCandidateDetail(candId)}
+              />
             </div>
           ) : subView === 'candidate-detail' && selectedCandidateDetail ? (
             /* CANDIDATE DETAIL & EVALUATION */
@@ -1611,7 +2161,10 @@ Candidate: At 10x volume, relational databases wouldn't scale cost-effectively f
               </div>
 
               {/* Evidence Sources & Evaluation Synthesis Bar */}
-              <div className="rounded-2xl border border-gray-200/60 dark:border-zinc-900 bg-white dark:bg-zinc-950 p-5 shadow-premium space-y-4">
+              <div
+                data-tour="evidence-sources-bar"
+                className="rounded-2xl border border-gray-200/60 dark:border-zinc-900 bg-white dark:bg-zinc-950 p-5 shadow-premium space-y-4"
+              >
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                   <div className="space-y-1.5 text-left">
                     <span className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider block">Candidate Evidence Sources</span>
@@ -1674,7 +2227,10 @@ Candidate: At 10x volume, relational databases wouldn't scale cost-effectively f
                 <div className="lg:col-span-8 space-y-6">
                   
                   {/* Assessments list */}
-                  <div className="rounded-2xl border border-gray-200/60 dark:border-zinc-900 bg-white dark:bg-zinc-950 p-5 md:p-6 shadow-premium space-y-4">
+                  <div
+                    data-tour="assessment-marks-panel"
+                    className="rounded-2xl border border-gray-200/60 dark:border-zinc-900 bg-white dark:bg-zinc-950 p-5 md:p-6 shadow-premium space-y-4"
+                  >
                     <h3 className="text-base font-display font-bold text-zinc-900 dark:text-white">
                       Assessment Marks
                     </h3>
@@ -1751,6 +2307,7 @@ Candidate: At 10x volume, relational databases wouldn't scale cost-effectively f
                                 <div className="flex justify-between items-center">
                                   <span className="font-bold text-zinc-800 dark:text-zinc-200">Candidate Transparency Report Sharing</span>
                                   <button
+                                    data-tour="share-feedback-btn"
                                     onClick={() => handleGenerateShareToken(assess.id)}
                                     disabled={generatingShareToken}
                                     className="bg-accent hover:bg-accent/90 text-white text-[10px] font-bold px-3 py-2 rounded-xl flex items-center gap-1.5 cursor-pointer"
@@ -1759,7 +2316,10 @@ Candidate: At 10x volume, relational databases wouldn't scale cost-effectively f
                                   </button>
                                 </div>
                                 {shareTokenText && (
-                                  <div className="flex gap-2 items-center bg-zinc-950 border border-zinc-900 p-2.5 rounded-xl select-all">
+                                  <div
+                                    data-tour="share-link-box"
+                                    className="flex gap-2 items-center bg-zinc-950 border border-zinc-900 p-2.5 rounded-xl select-all"
+                                  >
                                     <input
                                       type="text"
                                       readOnly
@@ -2247,7 +2807,10 @@ Candidate: At 10x volume, relational databases wouldn't scale cost-effectively f
 
                   {/* Recruiter-Only Evaluation View */}
                   {candidateEvaluation && (
-                    <div className="rounded-2xl border border-gray-200/60 dark:border-zinc-900 bg-white dark:bg-zinc-950 p-5 md:p-6 shadow-premium space-y-6">
+                    <div
+                      data-tour="evaluation-panel"
+                      className="rounded-2xl border border-gray-200/60 dark:border-zinc-900 bg-white dark:bg-zinc-950 p-5 md:p-6 shadow-premium space-y-6"
+                    >
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-gray-100 dark:border-zinc-900">
                         <div>
                           <div className="flex items-center gap-2">
@@ -2401,6 +2964,7 @@ Candidate: At 10x volume, relational databases wouldn't scale cost-effectively f
 
                           {/* Share report button directly from evaluation */}
                           <button
+                            data-tour={candidateAssessments.length === 0 ? 'share-feedback-btn' : undefined}
                             onClick={() => handleGenerateShareToken()}
                             disabled={generatingShareToken}
                             className="bg-accent hover:bg-accent/90 text-white text-[10px] font-bold px-3 py-1.5 rounded-xl flex items-center gap-1.5 cursor-pointer"
@@ -2411,7 +2975,10 @@ Candidate: At 10x volume, relational databases wouldn't scale cost-effectively f
 
                         {/* Share Token Link output */}
                         {shareTokenText && (
-                          <div className="flex gap-2 items-center bg-zinc-950 border border-zinc-900 p-2.5 rounded-xl select-all mt-2">
+                          <div
+                            data-tour={candidateAssessments.length === 0 ? 'share-link-box' : undefined}
+                            className="flex gap-2 items-center bg-zinc-950 border border-zinc-900 p-2.5 rounded-xl select-all mt-2"
+                          >
                             <input
                               type="text"
                               readOnly
@@ -2648,6 +3215,9 @@ Candidate: At 10x volume, relational databases wouldn't scale cost-effectively f
 
               </div>
             </div>
+          ) : subView === 'security' ? (
+            /* SECURITY & PRIVACY CENTER */
+            <SecurityPrivacyView />
           ) : null}
 
         </div>
@@ -2663,6 +3233,17 @@ Candidate: At 10x volume, relational databases wouldn't scale cost-effectively f
           />
         )}
       </AnimatePresence>
+
+      {/* Progressive, contextual onboarding walkthrough (one step at a time as user advances) */}
+      <ProductTour
+        isOpen={activeTourStepIndex !== null}
+        step={activeTourStepIndex !== null ? tourSteps[activeTourStepIndex] : null}
+        stepIndex={activeTourStepIndex ?? 0}
+        totalSteps={tourSteps.length}
+        onAcknowledge={handleTourAcknowledge}
+        onSkip={handleTourSkip}
+        darkMode={darkMode}
+      />
     </div>
   )
 }

@@ -87,6 +87,21 @@ export const api = {
     return handleResponse(res);
   },
 
+  async updateOnboarding(
+    status: 'not_started' | 'in_progress' | 'completed' | 'skipped',
+    step: number
+  ) {
+    const res = await fetch(`${API_URL}/auth/me/onboarding`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getAuthHeaders(),
+      },
+      body: JSON.stringify({ status, step }),
+    });
+    return handleResponse(res);
+  },
+
   // Campaigns
   async getCampaigns() {
     const res = await fetch(`${API_URL}/campaigns/`, {
@@ -152,6 +167,29 @@ export const api = {
   async approveRubric(campaignId: number) {
     const res = await fetch(`${API_URL}/campaigns/${campaignId}/rubric/approve`, {
       method: 'POST',
+      headers: {
+        ...getAuthHeaders(),
+      },
+    });
+    return handleResponse(res);
+  },
+
+  async importCampaignAssessments(campaignId: number, file: File) {
+    const formData = new FormData();
+    formData.append('file', file);
+    const res = await fetch(`${API_URL}/campaigns/${campaignId}/import-assessments`, {
+      method: 'POST',
+      headers: {
+        ...getAuthHeaders(),
+      },
+      body: formData,
+    });
+    return handleResponse(res);
+  },
+
+  async getCampaignComparison(campaignId: number) {
+    const res = await fetch(`${API_URL}/campaigns/${campaignId}/comparison`, {
+      method: 'GET',
       headers: {
         ...getAuthHeaders(),
       },

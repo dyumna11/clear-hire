@@ -1,7 +1,9 @@
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.core.database import get_db
+from app.core.rate_limit import rate_limit_by_user
 from app.models.recruiter import Recruiter
 from app.schemas.evaluation import (
     EvaluationCreate,
@@ -21,7 +23,11 @@ router = APIRouter(
     prefix="/evaluations",
     tags=["Evaluations"],
 )
-@router.post("/", response_model=EvaluationResponse)
+@router.post(
+    "/",
+    response_model=EvaluationResponse,
+    dependencies=[Depends(rate_limit_by_user("ai_evaluation", settings.AI_RATE_LIMIT_PER_MINUTE))],
+)
 def create_evaluation(
     evaluation: EvaluationCreate,
     db: Session = Depends(get_db),
