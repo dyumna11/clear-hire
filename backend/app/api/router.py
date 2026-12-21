@@ -9,6 +9,7 @@ from app.api.v1.endpoints import (
     interview,
     candidate_portal,
     integrations,
+    email,
 )
 
 api_router = APIRouter()
@@ -21,3 +22,4 @@ api_router.include_router(evaluation.router)
 api_router.include_router(interview.router)
 api_router.include_router(candidate_portal.router)
 api_router.include_router(integrations.router)
+api_router.include_router(email.router)

@@ -30,6 +30,7 @@ from app.models.evaluation import Evaluation
 from app.models.candidate_access_token import CandidateAccessToken
 from app.models.external_assessment import ExternalAssessment
 from app.models.interview import Interview
+from app.models.email_log import EmailLog
 
 config.set_main_option(
     "sqlalchemy.url",

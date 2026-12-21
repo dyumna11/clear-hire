@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from app.models.assessment import Assessment
 from app.models.campaign import Campaign
 from app.models.candidate import Candidate
+from app.models.email_log import EmailLog
 from app.models.evaluation import Evaluation
 from app.models.recruiter import Recruiter
 
@@ -279,8 +280,20 @@ def get_campaign_comparison_service(
     assessments_by_candidate: dict[int, Assessment] = {}
     evaluations_by_candidate: dict[int, Evaluation] = {}
     evaluations_by_assessment: dict[int, Evaluation] = {}
+    latest_email_by_candidate: dict[int, EmailLog] = {}
 
     if candidate_ids:
+        email_logs = (
+            db.query(EmailLog)
+            .filter(
+                EmailLog.candidate_id.in_(candidate_ids),
+                EmailLog.company_id == recruiter.company_id,
+            )
+            .order_by(EmailLog.id.desc())
+            .all()
+        )
+        for el in email_logs:
+            latest_email_by_candidate.setdefault(el.candidate_id, el)
         assessments = (
             db.query(Assessment)
             .filter(Assessment.candidate_id.in_(candidate_ids))
@@ -346,6 +359,7 @@ def get_campaign_comparison_service(
         if evaluation is not None:
             evaluated_count += 1
 
+        latest_email = latest_email_by_candidate.get(cand.id)
         rows.append(
             {
                 "candidate_id": cand.id,
@@ -353,6 +367,8 @@ def get_campaign_comparison_service(
                 "email": cand.email,
                 "status": cand.status or "Pending",
                 "has_resume": bool(cand.resume_url),
+                "invitation_status": latest_email.status if latest_email else "not_sent",
+                "last_email_at": latest_email.sent_at.isoformat() if latest_email and latest_email.sent_at else None,
                 "assessment_id": assessment.id if assessment else None,
                 "assessment_round": assessment.assessment_round if assessment else None,
                 "coding_score": coding,

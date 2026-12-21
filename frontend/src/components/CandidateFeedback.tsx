@@ -40,8 +40,10 @@ export default function CandidateFeedback({ assessmentId, token, onGoToHome }: C
         console.error(err)
         if (err.status === 401 || err.status === 403) {
           setErrorMsg("Your feedback link is invalid or has expired.")
+        } else if (err.status === 404) {
+          setErrorMsg(err.message || "Feedback is not available yet for this assessment.")
         } else {
-          setErrorMsg("Your feedback link is invalid or has expired.")
+          setErrorMsg("Unable to load your feedback report right now. Please try again later.")
         }
       } finally {
         setLoading(false)

@@ -10,7 +10,6 @@ import {
   ArrowRight,
   LogOut,
   FolderOpen,
-  Clipboard,
   ExternalLink,
   Scale,
   ArrowLeft,
@@ -23,13 +22,18 @@ import {
   HelpCircle,
   RotateCcw,
   UploadCloud,
-  Download
+  Download,
+  Mail,
+  Link2
 } from 'lucide-react'
 import CreateCampaignModal from './CreateCampaignModal'
 import ThemeToggle from './ThemeToggle'
 import ProductTour, { type TourStep } from './ProductTour'
 import CampaignComparisonSection, { type CampaignComparisonData } from './CampaignComparisonSection'
 import SecurityPrivacyView from './SecurityPrivacyView'
+import EmailComposerModal from './EmailComposerModal'
+import BulkEmailModal from './BulkEmailModal'
+import EmailHistoryList, { type EmailHistoryItem } from './EmailHistoryList'
 import InterviewTranscriptsSection, {
   type InterviewRecord,
   type InterviewSummaryResponse,
@@ -128,11 +132,22 @@ export default function RecruiterDashboard({
   const [newScoreComm, setNewScoreComm] = useState(80)
   const [savingAssessment, setSavingAssessment] = useState(false)
 
-  // Share Token States
-  const [shareTokenText, setShareTokenText] = useState('')
+  // Share Link & Email Communication States (raw tokens never shown in UI lists/inputs)
+  const [linkCopiedForCandidateId, setLinkCopiedForCandidateId] = useState<number | null>(null)
+  const [linkReadyNotice, setLinkReadyNotice] = useState(false)
   const [generatingShareToken, setGeneratingShareToken] = useState(false)
   const [evaluationLoading, setEvaluationLoading] = useState(false)
   const [evaluationError, setEvaluationError] = useState<string | null>(null)
+  const [emailComposerCandidate, setEmailComposerCandidate] = useState<{
+    id: number
+    name: string
+    email: string
+    template?: string
+  } | null>(null)
+  const [bulkEmailOpen, setBulkEmailOpen] = useState(false)
+  const [campaignEmailHistory, setCampaignEmailHistory] = useState<EmailHistoryItem[]>([])
+  const [candidateEmailHistory, setCandidateEmailHistory] = useState<EmailHistoryItem[]>([])
+  const [retryingEmailId, setRetryingEmailId] = useState<number | null>(null)
 
   // Multi-Round Interview States
   const [candidateInterviews, setCandidateInterviews] = useState<InterviewRecord[]>([])
@@ -275,7 +290,7 @@ export default function RecruiterDashboard({
         nextStep = 5
       } else if (onboardingStep === 6) {
         nextStep = 6
-      } else if (onboardingStep === 7 && shareTokenText) {
+      } else if (onboardingStep === 7 && linkReadyNotice) {
         nextStep = 7
       }
     }
@@ -304,7 +319,7 @@ export default function RecruiterDashboard({
     selectedCampaignDetail,
     selectedCandidateDetail,
     candidatesList.length,
-    shareTokenText,
+    linkReadyNotice,
   ])
 
   useEffect(() => {
@@ -538,7 +553,10 @@ export default function RecruiterDashboard({
       setImportSummary(null)
       setImportError(null)
       setImportFile(null)
-      await loadCampaignComparison(campaignId)
+      await Promise.all([
+        loadCampaignComparison(campaignId),
+        loadCampaignEmailHistory(campaignId),
+      ])
       
       // Initialize rubric edit state
       if (detail.evaluation_rubric) {
@@ -570,6 +588,69 @@ export default function RecruiterDashboard({
     } catch (err) {
       console.error(err)
       return [] as any[]
+    }
+  }
+
+  const loadCampaignEmailHistory = async (campaignId: number) => {
+    try {
+      const history = await api.getCampaignEmailHistory(campaignId)
+      setCampaignEmailHistory(history)
+    } catch (err) {
+      console.error('Failed to load campaign email history:', err)
+    }
+  }
+
+  const loadCandidateEmailHistory = async (candidateId: number) => {
+    try {
+      const history = await api.getCandidateEmailHistory(candidateId)
+      setCandidateEmailHistory(history)
+    } catch (err) {
+      console.error('Failed to load candidate email history:', err)
+    }
+  }
+
+  const handleCopyCandidateAssessmentLink = async (candidateId: number) => {
+    setGeneratingShareToken(true)
+    try {
+      const res = await api.getCandidateAssessmentLink(candidateId)
+      await navigator.clipboard.writeText(res.assessment_url)
+      setLinkCopiedForCandidateId(candidateId)
+      setLinkReadyNotice(true)
+      setTimeout(() => {
+        setLinkCopiedForCandidateId((prev) => (prev === candidateId ? null : prev))
+      }, 2500)
+      if (
+        onboardingStatus !== 'completed' &&
+        onboardingStatus !== 'skipped' &&
+        onboardingStep <= 7
+      ) {
+        dismissedThisVisitRef.current = false
+        setTimeout(() => setActiveTourStepIndex(7), 300)
+      }
+    } catch (err: any) {
+      alert(err.message || 'Could not copy assessment link')
+    } finally {
+      setGeneratingShareToken(false)
+    }
+  }
+
+  const handleRetryEmail = async (emailId: number) => {
+    setRetryingEmailId(emailId)
+    try {
+      await api.retrySingleEmail(emailId)
+      if (selectedCampaignId) {
+        await Promise.all([
+          loadCampaignEmailHistory(selectedCampaignId),
+          loadCampaignComparison(selectedCampaignId),
+        ])
+      }
+      if (selectedCandidateId) {
+        await loadCandidateEmailHistory(selectedCandidateId)
+      }
+    } catch (err: any) {
+      alert(err.message || 'Failed to retry email')
+    } finally {
+      setRetryingEmailId(null)
     }
   }
 
@@ -710,8 +791,9 @@ export default function RecruiterDashboard({
         setSelectedCampaignDetail(campaignDetailOverride)
         setSelectedCampaignId(campaignDetailOverride.id)
       }
-      setShareTokenText('')
+      setLinkReadyNotice(false)
       setInterviewError(null)
+      loadCandidateEmailHistory(candidateId)
       
       // Load candidate's assessments
       const allAssessments = await api.getAssessments()
@@ -1018,42 +1100,9 @@ Candidate: At 10x volume, relational databases wouldn't scale cost-effectively f
     }
   }
 
-  const handleGenerateShareToken = async (assessmentId?: number) => {
-    setGeneratingShareToken(true)
-    try {
-      let data
-      let tokenLink
-      if (assessmentId) {
-        data = await api.generateFeedbackToken(assessmentId)
-        tokenLink = `${window.location.origin}/candidate/assessments/${assessmentId}/feedback?token=${data.token}`
-        localStorage.setItem('candidate_assessment_id', String(assessmentId))
-      } else if (candidateAssessments.length > 0) {
-        data = await api.generateFeedbackToken(candidateAssessments[0].id)
-        tokenLink = `${window.location.origin}/candidate/assessments/${candidateAssessments[0].id}/feedback?token=${data.token}`
-        localStorage.setItem('candidate_assessment_id', String(candidateAssessments[0].id))
-      } else if (candidateInterviews.length > 0) {
-        data = await api.generateInterviewFeedbackToken(candidateInterviews[0].id)
-        tokenLink = `${window.location.origin}/candidate/feedback?token=${data.token}`
-      } else {
-        alert('No assessment or interview available to share')
-        return
-      }
-      setShareTokenText(tokenLink)
-      localStorage.setItem('candidate_feedback_token', data.token)
-      // Trigger Step 8 right after the share link is generated
-      if (
-        onboardingStatus !== 'completed' &&
-        onboardingStatus !== 'skipped' &&
-        onboardingStep <= 7
-      ) {
-        dismissedThisVisitRef.current = false
-        setTimeout(() => setActiveTourStepIndex(7), 300)
-      }
-    } catch (err: any) {
-      alert(err.message || 'Failed to generate token')
-    } finally {
-      setGeneratingShareToken(false)
-    }
+  const handleGenerateShareToken = async (_assessmentId?: number) => {
+    if (!selectedCandidateId) return
+    await handleCopyCandidateAssessmentLink(selectedCandidateId)
   }
 
   const ensureCampaignForTour = async () => {
@@ -1157,9 +1206,9 @@ Candidate: At 10x volume, relational databases wouldn't scale cost-effectively f
       },
       {
         id: 'share-feedback-link',
-        title: 'Share & Open Feedback Link',
+        title: 'Copy Link or Send Email',
         description:
-          'Your secure feedback link is ready! This link can be sent to the candidate and opened by copy-pasting the same URL into a browser. It expires automatically in 7 days and keeps your private recruiter notes hidden.',
+          'Raw assessment tokens stay hidden for security. Use Copy Assessment Link to copy the candidate’s unique URL, or click Send Email to preview and approve a personalized Brevo email invitation.',
         selector: '[data-tour="share-link-box"]',
         fallbackSelectors: ['[data-tour="share-feedback-btn"]', '[data-tour="help-menu-btn"]'],
         nextHint: 'You can replay any tip anytime from the Help button.',
@@ -2229,6 +2278,25 @@ Candidate: At 10x volume, relational databases wouldn't scale cost-effectively f
                 loading={comparisonLoading}
                 darkMode={darkMode}
                 onOpenCandidate={(candId) => viewCandidateDetail(candId)}
+                onCopyLink={handleCopyCandidateAssessmentLink}
+                onSendEmail={(cand) =>
+                  setEmailComposerCandidate({
+                    id: cand.candidate_id,
+                    name: cand.name,
+                    email: cand.email,
+                    template: 'assessment_invitation',
+                  })
+                }
+                onEmailAll={() => setBulkEmailOpen(true)}
+                copiedCandidateId={linkCopiedForCandidateId}
+              />
+
+              {/* Campaign Email History */}
+              <EmailHistoryList
+                title="Campaign Email History"
+                items={campaignEmailHistory}
+                onRetry={handleRetryEmail}
+                retryingId={retryingEmailId}
               />
             </div>
           ) : subView === 'candidate-detail' && selectedCandidateDetail ? (
@@ -2401,42 +2469,56 @@ Candidate: At 10x volume, relational databases wouldn't scale cost-effectively f
                               </div>
                             )}
 
-                            {/* Share Access Token Section */}
+                            {/* Share Access Token Section (raw token hidden from UI) */}
                             {candidateEvaluation && (
-                              <div className="pt-4 border-t border-gray-100 dark:border-zinc-900 space-y-3">
-                                <div className="flex justify-between items-center">
-                                  <span className="font-bold text-zinc-800 dark:text-zinc-200">Candidate Transparency Report Sharing</span>
+                              <div
+                                data-tour="share-link-box"
+                                className="pt-4 border-t border-gray-100 dark:border-zinc-900 flex flex-wrap items-center justify-between gap-2"
+                              >
+                                <div className="space-y-0.5">
+                                  <span className="font-bold text-zinc-800 dark:text-zinc-200 block">
+                                    Candidate Transparency Report Sharing
+                                  </span>
+                                  <span className="text-[10px] text-zinc-400">
+                                    {linkCopiedForCandidateId === selectedCandidateId
+                                      ? 'Candidate-specific link copied to clipboard.'
+                                      : 'Tokens stay hidden. Links are unique per candidate and expire in 7 days.'}
+                                  </span>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-2">
                                   <button
                                     data-tour="share-feedback-btn"
+                                    type="button"
                                     onClick={() => handleGenerateShareToken(assess.id)}
                                     disabled={generatingShareToken}
-                                    className="bg-accent hover:bg-accent/90 text-white text-[10px] font-bold px-3 py-2 rounded-xl flex items-center gap-1.5 cursor-pointer"
+                                    className="bg-zinc-100 dark:bg-zinc-900 hover:bg-zinc-200 dark:hover:bg-zinc-800 border border-gray-200 dark:border-zinc-800 text-zinc-800 dark:text-zinc-200 text-[10px] font-bold px-3 py-2 rounded-xl flex items-center gap-1.5 cursor-pointer"
                                   >
-                                    <Clipboard className="w-3.5 h-3.5" /> {generatingShareToken ? 'Generating...' : 'Get Secure Share Link'}
+                                    {linkCopiedForCandidateId === selectedCandidateId ? (
+                                      <>
+                                        <Check className="w-3.5 h-3.5 text-accent" /> Link Copied
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Link2 className="w-3.5 h-3.5" /> {generatingShareToken ? 'Preparing...' : 'Copy Assessment Link'}
+                                      </>
+                                    )}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      selectedCandidateDetail &&
+                                      setEmailComposerCandidate({
+                                        id: selectedCandidateDetail.id,
+                                        name: selectedCandidateDetail.name,
+                                        email: selectedCandidateDetail.email,
+                                        template: 'candidate_feedback',
+                                      })
+                                    }
+                                    className="bg-primary hover:bg-primary-hover text-white text-[10px] font-bold px-3 py-2 rounded-xl flex items-center gap-1.5 cursor-pointer"
+                                  >
+                                    <Mail className="w-3.5 h-3.5" /> Send Email
                                   </button>
                                 </div>
-                                {shareTokenText && (
-                                  <div
-                                    data-tour="share-link-box"
-                                    className="flex gap-2 items-center bg-zinc-950 border border-zinc-900 p-2.5 rounded-xl select-all"
-                                  >
-                                    <input
-                                      type="text"
-                                      readOnly
-                                      value={shareTokenText}
-                                      className="w-full text-[10px] font-mono bg-transparent text-accent focus:outline-none border-none"
-                                    />
-                                    <button
-                                      onClick={() => {
-                                        navigator.clipboard.writeText(shareTokenText)
-                                        alert('Link copied to clipboard!')
-                                      }}
-                                      className="text-primary hover:underline font-bold text-[10px] flex-shrink-0"
-                                    >
-                                      Copy
-                                    </button>
-                                  </div>
-                                )}
                               </div>
                             )}
                           </div>
@@ -2805,43 +2887,56 @@ Candidate: At 10x volume, relational databases wouldn't scale cost-effectively f
                             </span>
                           </div>
 
-                          {/* Share report button directly from evaluation */}
-                          <button
-                            data-tour={candidateAssessments.length === 0 ? 'share-feedback-btn' : undefined}
-                            onClick={() => handleGenerateShareToken()}
-                            disabled={generatingShareToken}
-                            className="bg-accent hover:bg-accent/90 text-white text-[10px] font-bold px-3 py-1.5 rounded-xl flex items-center gap-1.5 cursor-pointer"
-                          >
-                            <Clipboard className="w-3.5 h-3.5" /> {generatingShareToken ? 'Generating...' : 'Get Candidate Share Link'}
-                          </button>
-                        </div>
-
-                        {/* Share Token Link output */}
-                        {shareTokenText && (
+                          {/* Share & Email actions (raw token hidden) */}
                           <div
                             data-tour={candidateAssessments.length === 0 ? 'share-link-box' : undefined}
-                            className="flex gap-2 items-center bg-zinc-950 border border-zinc-900 p-2.5 rounded-xl select-all mt-2"
+                            className="flex flex-wrap items-center gap-2"
                           >
-                            <input
-                              type="text"
-                              readOnly
-                              value={shareTokenText}
-                              className="w-full text-[10px] font-mono bg-transparent text-accent focus:outline-none border-none"
-                            />
                             <button
-                              onClick={() => {
-                                navigator.clipboard.writeText(shareTokenText)
-                                alert('Link copied to clipboard!')
-                              }}
-                              className="text-primary hover:underline font-bold text-[10px] flex-shrink-0 cursor-pointer"
+                              data-tour={candidateAssessments.length === 0 ? 'share-feedback-btn' : undefined}
+                              type="button"
+                              onClick={() => handleGenerateShareToken()}
+                              disabled={generatingShareToken}
+                              className="bg-zinc-100 dark:bg-zinc-900 hover:bg-zinc-200 dark:hover:bg-zinc-800 border border-gray-200 dark:border-zinc-800 text-zinc-800 dark:text-zinc-200 text-[10px] font-bold px-3 py-1.5 rounded-xl flex items-center gap-1.5 cursor-pointer"
                             >
-                              Copy
+                              {linkCopiedForCandidateId === selectedCandidateId ? (
+                                <>
+                                  <Check className="w-3.5 h-3.5 text-accent" /> Link Copied
+                                </>
+                              ) : (
+                                <>
+                                  <Link2 className="w-3.5 h-3.5" /> {generatingShareToken ? 'Preparing...' : 'Copy Assessment Link'}
+                                </>
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                selectedCandidateDetail &&
+                                setEmailComposerCandidate({
+                                  id: selectedCandidateDetail.id,
+                                  name: selectedCandidateDetail.name,
+                                  email: selectedCandidateDetail.email,
+                                  template: 'candidate_feedback',
+                                })
+                              }
+                              className="bg-primary hover:bg-primary-hover text-white text-[10px] font-bold px-3 py-1.5 rounded-xl flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <Mail className="w-3.5 h-3.5" /> Send Email
                             </button>
                           </div>
-                        )}
+                        </div>
                       </div>
                     </div>
                   )}
+
+                  {/* Candidate Email History */}
+                  <EmailHistoryList
+                    title="Candidate Email History"
+                    items={candidateEmailHistory}
+                    onRetry={handleRetryEmail}
+                    retryingId={retryingEmailId}
+                  />
 
                 </div>
 
@@ -3115,6 +3210,41 @@ Candidate: At 10x volume, relational databases wouldn't scale cost-effectively f
           />
         )}
       </AnimatePresence>
+
+      {/* Individual Email Composer Modal */}
+      {emailComposerCandidate && (
+        <EmailComposerModal
+          isOpen={Boolean(emailComposerCandidate)}
+          candidateId={emailComposerCandidate.id}
+          candidateName={emailComposerCandidate.name}
+          candidateEmail={emailComposerCandidate.email}
+          defaultTemplate={emailComposerCandidate.template || 'assessment_invitation'}
+          onClose={() => setEmailComposerCandidate(null)}
+          onSent={() => {
+            if (selectedCampaignId) {
+              loadCampaignEmailHistory(selectedCampaignId)
+              loadCampaignComparison(selectedCampaignId)
+            }
+            if (selectedCandidateId) {
+              loadCandidateEmailHistory(selectedCandidateId)
+            }
+          }}
+        />
+      )}
+
+      {/* Bulk Email All Candidates Modal */}
+      {bulkEmailOpen && selectedCampaignId && selectedCampaignDetail && (
+        <BulkEmailModal
+          isOpen={bulkEmailOpen}
+          campaignId={selectedCampaignId}
+          campaignTitle={selectedCampaignDetail.title}
+          onClose={() => setBulkEmailOpen(false)}
+          onCompleted={() => {
+            loadCampaignEmailHistory(selectedCampaignId)
+            loadCampaignComparison(selectedCampaignId)
+          }}
+        />
+      )}
 
       {/* Progressive, contextual onboarding walkthrough (one step at a time as user advances) */}
       <ProductTour

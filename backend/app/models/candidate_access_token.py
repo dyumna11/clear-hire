@@ -31,6 +31,14 @@ class CandidateAccessToken(Base):
         nullable=False
     )
 
+    # Fernet-encrypted copy used solely to reuse the active link when copying
+    # or emailing without breaking previously sent links. Validation always
+    # uses SHA-256 `token_hash`.
+    encrypted_token: Mapped[str | None] = mapped_column(
+        String(512),
+        nullable=True
+    )
+
     expires_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False

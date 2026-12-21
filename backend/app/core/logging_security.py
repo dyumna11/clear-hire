@@ -3,7 +3,10 @@ import re
 
 _TOKEN_QUERY_RE = re.compile(r'([?&](?:token|access_token)=)[^&\s"\']+', re.IGNORECASE)
 _BEARER_RE = re.compile(r'(Bearer\s+)[A-Za-z0-9\-._~+/]+=*', re.IGNORECASE)
-_PASSWORD_RE = re.compile(r'(["\']?password["\']?\s*[:=]\s*["\']?)[^"\'&\s,}\]]+', re.IGNORECASE)
+_PASSWORD_RE = re.compile(
+    r'(["\']?(?:password|smtp_password|webhook_secret)["\']?\s*[:=]\s*["\']?)[^"\'&\s,}\]]+',
+    re.IGNORECASE,
+)
 
 
 def redact_sensitive_text(text: str) -> str:

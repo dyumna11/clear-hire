@@ -406,6 +406,145 @@ export const api = {
     return handleResponse(res);
   },
 
+  async getCandidateAssessmentLink(candidateId: number, forceRegenerate = false) {
+    const url = `${API_URL}/candidates/${candidateId}/assessment-link${forceRegenerate ? '?force_regenerate=true' : ''}`;
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        ...getAuthHeaders(),
+      },
+    });
+    return handleResponse(res);
+  },
+
+  // Email Communications (Brevo SMTP, centrally managed)
+  async getEmailTemplates() {
+    const res = await fetch(`${API_URL}/emails/templates`, {
+      method: 'GET',
+      headers: {
+        ...getAuthHeaders(),
+      },
+    });
+    return handleResponse(res);
+  },
+
+  async previewCandidateEmail(payload: {
+    candidate_id: number;
+    template_type: string;
+    subject?: string;
+    body?: string;
+  }) {
+    const res = await fetch(`${API_URL}/emails/preview`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getAuthHeaders(),
+      },
+      body: JSON.stringify(payload),
+    });
+    return handleResponse(res);
+  },
+
+  async sendCandidateEmail(payload: {
+    candidate_id: number;
+    template_type: string;
+    subject: string;
+    body: string;
+    recruiter_approved: boolean;
+  }) {
+    const res = await fetch(`${API_URL}/emails/send`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getAuthHeaders(),
+      },
+      body: JSON.stringify(payload),
+    });
+    return handleResponse(res);
+  },
+
+  async getCampaignEmailRecipients(campaignId: number) {
+    const res = await fetch(`${API_URL}/campaigns/${campaignId}/email-recipients`, {
+      method: 'GET',
+      headers: {
+        ...getAuthHeaders(),
+      },
+    });
+    return handleResponse(res);
+  },
+
+  async sendBulkCampaignEmails(
+    campaignId: number,
+    payload: {
+      candidate_ids: number[];
+      template_type: string;
+      subject: string;
+      body: string;
+      recruiter_approved: boolean;
+      skip_already_invited?: boolean;
+    }
+  ) {
+    const res = await fetch(`${API_URL}/campaigns/${campaignId}/emails/bulk`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getAuthHeaders(),
+      },
+      body: JSON.stringify(payload),
+    });
+    return handleResponse(res);
+  },
+
+  async getEmailBatchStatus(batchId: string) {
+    const res = await fetch(`${API_URL}/emails/batches/${encodeURIComponent(batchId)}`, {
+      method: 'GET',
+      headers: {
+        ...getAuthHeaders(),
+      },
+    });
+    return handleResponse(res);
+  },
+
+  async retryFailedEmailBatch(batchId: string) {
+    const res = await fetch(`${API_URL}/emails/batches/${encodeURIComponent(batchId)}/retry-failed`, {
+      method: 'POST',
+      headers: {
+        ...getAuthHeaders(),
+      },
+    });
+    return handleResponse(res);
+  },
+
+  async retrySingleEmail(emailId: number) {
+    const res = await fetch(`${API_URL}/emails/${emailId}/retry`, {
+      method: 'POST',
+      headers: {
+        ...getAuthHeaders(),
+      },
+    });
+    return handleResponse(res);
+  },
+
+  async getCampaignEmailHistory(campaignId: number) {
+    const res = await fetch(`${API_URL}/campaigns/${campaignId}/emails`, {
+      method: 'GET',
+      headers: {
+        ...getAuthHeaders(),
+      },
+    });
+    return handleResponse(res);
+  },
+
+  async getCandidateEmailHistory(candidateId: number) {
+    const res = await fetch(`${API_URL}/candidates/${candidateId}/emails`, {
+      method: 'GET',
+      headers: {
+        ...getAuthHeaders(),
+      },
+    });
+    return handleResponse(res);
+  },
+
   // Candidate Feedback View
   async getCandidateFeedback(assessmentIdOrToken: number | string, tokenOrUndefined?: string) {
     let url = `${API_URL}/candidate/feedback?token=${encodeURIComponent(String(assessmentIdOrToken))}`;

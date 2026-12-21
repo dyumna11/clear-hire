@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
@@ -148,4 +148,25 @@ def get_candidate_interviews(
         db,
         candidate_id,
         recruiter,
+    )
+
+
+@router.post("/{candidate_id}/assessment-link")
+def get_or_create_candidate_assessment_link(
+    candidate_id: int,
+    request: Request,
+    force_regenerate: bool = False,
+    db: Session = Depends(get_db),
+    recruiter: Recruiter = Depends(get_current_recruiter),
+):
+    from app.services.candidate_token_service import (
+        get_or_create_candidate_link_service,
+        resolve_safe_frontend_base_url,
+    )
+    return get_or_create_candidate_link_service(
+        db,
+        candidate_id,
+        recruiter,
+        force_regenerate=force_regenerate,
+        base_url=resolve_safe_frontend_base_url(request.headers.get("origin")),
     )

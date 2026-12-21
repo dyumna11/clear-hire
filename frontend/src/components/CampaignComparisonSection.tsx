@@ -17,6 +17,9 @@ import {
   TrendingUp,
   CheckCircle2,
   ArrowUpDown,
+  Link2,
+  Mail,
+  Check,
 } from 'lucide-react'
 
 export interface ComparisonCandidate {
@@ -26,6 +29,8 @@ export interface ComparisonCandidate {
   email: string
   status: string
   has_resume: boolean
+  invitation_status?: string
+  last_email_at?: string | null
   assessment_id: number | null
   assessment_round: string | null
   coding_score: number | null
@@ -60,6 +65,10 @@ interface CampaignComparisonSectionProps {
   loading: boolean
   darkMode: boolean
   onOpenCandidate: (candidateId: number) => void
+  onCopyLink?: (candidateId: number) => Promise<void>
+  onSendEmail?: (candidate: ComparisonCandidate) => void
+  onEmailAll?: () => void
+  copiedCandidateId?: number | null
 }
 
 type SortKey =
@@ -91,11 +100,32 @@ function recommendationBadge(rec: string | null) {
   return 'bg-red-500/10 border-red-500/20 text-red-500'
 }
 
+function invitationBadge(status?: string) {
+  switch (status) {
+    case 'delivered':
+      return { label: 'Delivered', cls: 'bg-emerald-500/10 border-emerald-500/20 text-emerald-500' }
+    case 'sent':
+      return { label: 'Sent', cls: 'bg-primary/10 border-primary/20 text-primary' }
+    case 'queued':
+      return { label: 'Queued', cls: 'bg-sky-500/10 border-sky-500/20 text-sky-500' }
+    case 'bounced':
+      return { label: 'Bounced', cls: 'bg-red-500/10 border-red-500/20 text-red-500' }
+    case 'failed':
+      return { label: 'Failed', cls: 'bg-red-500/10 border-red-500/20 text-red-500' }
+    default:
+      return { label: 'Not sent', cls: 'bg-zinc-100 dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800 text-zinc-400' }
+  }
+}
+
 export default function CampaignComparisonSection({
   comparison,
   loading,
   darkMode,
   onOpenCandidate,
+  onCopyLink,
+  onSendEmail,
+  onEmailAll,
+  copiedCandidateId,
 }: CampaignComparisonSectionProps) {
   const [viewMode, setViewMode] = useState<'table' | 'chart'>('table')
   const [sortKey, setSortKey] = useState<SortKey>('overall_score')
@@ -160,7 +190,19 @@ export default function CampaignComparisonSection({
           </p>
         </div>
 
-        <div className="inline-flex items-center p-1 rounded-xl bg-zinc-100 dark:bg-zinc-900 border border-gray-200/60 dark:border-zinc-800 self-start sm:self-auto">
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          {onEmailAll && (summary?.total_candidates ?? 0) > 0 && (
+            <button
+              type="button"
+              onClick={onEmailAll}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-primary hover:bg-primary-hover text-white text-[11px] font-bold shadow-sm transition-all cursor-pointer"
+            >
+              <Mail className="w-3.5 h-3.5" />
+              Email All Candidates
+            </button>
+          )}
+
+          <div className="inline-flex items-center p-1 rounded-xl bg-zinc-100 dark:bg-zinc-900 border border-gray-200/60 dark:border-zinc-800">
           <button
             type="button"
             onClick={() => setViewMode('table')}
@@ -185,6 +227,7 @@ export default function CampaignComparisonSection({
             <BarChart3 className="w-3.5 h-3.5" />
             Chart
           </button>
+          </div>
         </div>
       </div>
 
@@ -324,7 +367,8 @@ export default function CampaignComparisonSection({
                   </button>
                 </th>
                 <th className="py-2.5 px-2 font-bold uppercase tracking-wider text-center">Result</th>
-                <th className="py-2.5 pl-2 font-bold uppercase tracking-wider text-right">Action</th>
+                <th className="py-2.5 px-2 font-bold uppercase tracking-wider text-center">Invitation</th>
+                <th className="py-2.5 pl-2 font-bold uppercase tracking-wider text-right">Actions</th>
               </tr>
             </thead>
             <tbody>
@@ -389,15 +433,54 @@ export default function CampaignComparisonSection({
                       {cand.recommendation || (cand.meets_threshold === true ? 'Meets Bar' : cand.meets_threshold === false ? 'Below Bar' : 'Pending')}
                     </span>
                   </td>
-                  <td className="py-3 pl-2 text-right">
-                    <button
-                      type="button"
-                      data-tour={idx === 0 ? 'open-candidate-detail-btn' : undefined}
-                      onClick={() => onOpenCandidate(cand.candidate_id)}
-                      className="text-xs font-bold text-primary hover:underline cursor-pointer whitespace-nowrap"
+                  <td className="py-3 px-2 text-center">
+                    <span
+                      className={`inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold border whitespace-nowrap ${
+                        invitationBadge(cand.invitation_status).cls
+                      }`}
                     >
-                      Open Detail
-                    </button>
+                      {invitationBadge(cand.invitation_status).label}
+                    </span>
+                  </td>
+                  <td className="py-3 pl-2 text-right">
+                    <div className="inline-flex items-center justify-end gap-1.5">
+                      {onCopyLink && (
+                        <button
+                          type="button"
+                          onClick={() => onCopyLink(cand.candidate_id)}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-gray-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/60 text-zinc-700 dark:text-zinc-300 text-[10px] font-bold hover:border-primary/30 cursor-pointer whitespace-nowrap"
+                          title="Copy unique candidate assessment link"
+                        >
+                          {copiedCandidateId === cand.candidate_id ? (
+                            <>
+                              <Check className="w-3 h-3 text-accent" /> Copied
+                            </>
+                          ) : (
+                            <>
+                              <Link2 className="w-3 h-3" /> Copy Link
+                            </>
+                          )}
+                        </button>
+                      )}
+                      {onSendEmail && (
+                        <button
+                          type="button"
+                          onClick={() => onSendEmail(cand)}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-primary/10 border border-primary/20 text-primary text-[10px] font-bold hover:bg-primary/15 cursor-pointer whitespace-nowrap"
+                          title="Open email composer"
+                        >
+                          <Mail className="w-3 h-3" /> Send Email
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        data-tour={idx === 0 ? 'open-candidate-detail-btn' : undefined}
+                        onClick={() => onOpenCandidate(cand.candidate_id)}
+                        className="text-[11px] font-bold text-primary hover:underline cursor-pointer whitespace-nowrap pl-1"
+                      >
+                        Open Detail
+                      </button>
+                    </div>
                   </td>
                 </tr>
               ))}

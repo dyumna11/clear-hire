@@ -33,6 +33,20 @@ class Settings(BaseSettings):
     REGISTER_RATE_LIMIT_PER_MINUTE: int = 5
     DEMO_LOGIN_RATE_LIMIT_PER_MINUTE: int = 10
     AI_RATE_LIMIT_PER_MINUTE: int = 10
+    EMAIL_RATE_LIMIT_PER_MINUTE: int = 20
+
+    # Email / Brevo SMTP configuration (centrally managed; never exposed to frontend)
+    EMAIL_PROVIDER: str = "smtp"
+    SMTP_HOST: str = "smtp-relay.brevo.com"
+    SMTP_PORT: int = 587
+    SMTP_USERNAME: str | None = None
+    SMTP_PASSWORD: str | None = None
+    EMAIL_FROM: str | None = None
+    EMAIL_FROM_NAME: str = "ClearHire"
+    FRONTEND_BASE_URL: str = "https://clear-hire-pied.vercel.app"
+    BREVO_WEBHOOK_SECRET: str | None = None
+    BULK_EMAIL_DELAY_SECONDS: float = 0.25
+    BULK_EMAIL_MAX_RETRIES: int = 2
 
     @field_validator("DATABASE_URL", mode="before")
     @classmethod
