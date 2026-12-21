@@ -15,10 +15,8 @@ import {
   Scale,
   ArrowLeft,
   CheckCircle,
-  MessageSquare,
   FileText,
   AlertTriangle,
-  Trash2,
   Layers,
   Check,
   Mic,
@@ -32,6 +30,16 @@ import ThemeToggle from './ThemeToggle'
 import ProductTour, { type TourStep } from './ProductTour'
 import CampaignComparisonSection, { type CampaignComparisonData } from './CampaignComparisonSection'
 import SecurityPrivacyView from './SecurityPrivacyView'
+import InterviewTranscriptsSection, {
+  type InterviewRecord,
+  type InterviewSummaryResponse,
+} from './InterviewTranscriptsSection'
+import {
+  INTERVIEW_TYPES,
+  MAX_INTERVIEWS_PER_CANDIDATE,
+  MAX_TRANSCRIPT_CHARS,
+  MIN_TRANSCRIPT_CHARS,
+} from '../utils/interviewConstants'
 import { api } from '../utils/api'
 
 interface RecruiterDashboardProps {
@@ -126,12 +134,18 @@ export default function RecruiterDashboard({
   const [evaluationLoading, setEvaluationLoading] = useState(false)
   const [evaluationError, setEvaluationError] = useState<string | null>(null)
 
-  // Interview States
-  const [candidateInterviews, setCandidateInterviews] = useState<any[]>([])
+  // Multi-Round Interview States
+  const [candidateInterviews, setCandidateInterviews] = useState<InterviewRecord[]>([])
+  const [candidateInterviewsSummary, setCandidateInterviewsSummary] = useState<InterviewSummaryResponse | null>(null)
   const [interviewTranscript, setInterviewTranscript] = useState('')
+  const [quickInterviewType, setQuickInterviewType] = useState<string>('Technical Round 1')
+  const [quickInterviewDate, setQuickInterviewDate] = useState<string>(() => new Date().toISOString().slice(0, 10))
   const [savingInterview, setSavingInterview] = useState(false)
-  const [analyzingInterview, setAnalyzingInterview] = useState(false)
+  const [analyzingInterviewId, setAnalyzingInterviewId] = useState<number | null>(null)
   const [interviewError, setInterviewError] = useState<string | null>(null)
+  const [importingQuickDoc, setImportingQuickDoc] = useState(false)
+  const quickDocInputRef = useRef<HTMLInputElement | null>(null)
+  const quickInterviewSubmitLockRef = useRef(false)
 
   // Notifications dropdown simulation
   const [showNotifications, setShowNotifications] = useState(false)
@@ -219,12 +233,12 @@ export default function RecruiterDashboard({
         : 0
 
     setOnboardingStatus(effectiveStatus)
-    setOnboardingStep(Math.max(0, Math.min(effectiveStep, 6)))
+    setOnboardingStep(Math.max(0, Math.min(effectiveStep, 8)))
     setOnboardingReady(true)
   }, [token, recruiterInfo, campaignsLoadedOnce])
 
-  // Progressive 6-step onboarding trigger: shows only the step matching the user's current stage
-  // as they advance through ClearHire.
+  // Progressive 8-step onboarding trigger: keeps all existing steps while adding
+  // Edit Rubric (Step 3) and Interview Transcripts (Step 6).
   useEffect(() => {
     if (prevSubViewRef.current !== subView) {
       prevSubViewRef.current = subView
@@ -251,14 +265,18 @@ export default function RecruiterDashboard({
     } else if (subView === 'campaign-detail' && selectedCampaignDetail) {
       if (onboardingStep <= 2) {
         nextStep = 2
-      } else if (onboardingStep === 3 && candidatesList.length > 0) {
+      } else if (onboardingStep === 3) {
         nextStep = 3
+      } else if (onboardingStep === 4 && candidatesList.length > 0) {
+        nextStep = 4
       }
     } else if (subView === 'candidate-detail' && selectedCandidateDetail) {
-      if (onboardingStep <= 4) {
-        nextStep = 4
-      } else if (onboardingStep === 5 && shareTokenText) {
+      if (onboardingStep <= 5) {
         nextStep = 5
+      } else if (onboardingStep === 6) {
+        nextStep = 6
+      } else if (onboardingStep === 7 && shareTokenText) {
+        nextStep = 7
       }
     }
 
@@ -412,12 +430,12 @@ export default function RecruiterDashboard({
       setActiveTourStepIndex(stepIndex)
       return
     }
-    if (stepIndex === 2 || stepIndex === 3) {
+    if (stepIndex >= 2 && stepIndex <= 4) {
       await ensureCampaignForTour()
       setActiveTourStepIndex(stepIndex)
       return
     }
-    if (stepIndex === 4 || stepIndex === 5) {
+    if (stepIndex >= 5 && stepIndex <= 7) {
       await ensureCandidateForTour()
       setActiveTourStepIndex(stepIndex)
     }
@@ -427,25 +445,36 @@ export default function RecruiterDashboard({
     setActiveTourStepIndex(null)
     const nextProgress = Math.max(onboardingStep, stepIndex + 1)
 
-    if (stepIndex >= 5) {
+    if (stepIndex >= 7) {
       dismissedThisVisitRef.current = true
-      persistOnboarding('completed', 6)
+      persistOnboarding('completed', 8)
       return
     }
 
     persistOnboarding('in_progress', nextProgress)
 
-    // Pair action-guiding steps cleanly on the same page:
-    // Step 1 (Dashboard) -> Step 2 (Manage button)
-    // Step 3 (Add Candidate) -> Step 4 (Open Detail button)
+    // Smoothly pair same-page steps so recruiters keep all steps without auto-jumping pages:
+    // Overview: Step 1 -> Step 2 (Manage)
+    // Campaign Detail: Step 3 (Edit Rubric) -> Step 4 (Import Scores) -> Step 5 (Open Detail)
+    // Candidate Detail: Step 6 (Interview Transcripts) -> Step 7 (Evaluation Result & Share)
     if (stepIndex === 0 && (subView === 'overview' || subView === 'campaigns')) {
       dismissedThisVisitRef.current = false
       setTimeout(() => setActiveTourStepIndex(1), 220)
       return
     }
-    if (stepIndex === 2 && subView === 'campaign-detail' && candidatesList.length > 0) {
+    if (stepIndex === 2 && subView === 'campaign-detail') {
       dismissedThisVisitRef.current = false
       setTimeout(() => setActiveTourStepIndex(3), 220)
+      return
+    }
+    if (stepIndex === 3 && subView === 'campaign-detail' && candidatesList.length > 0) {
+      dismissedThisVisitRef.current = false
+      setTimeout(() => setActiveTourStepIndex(4), 220)
+      return
+    }
+    if (stepIndex === 5 && subView === 'candidate-detail') {
+      dismissedThisVisitRef.current = false
+      setTimeout(() => setActiveTourStepIndex(6), 220)
       return
     }
 
@@ -472,6 +501,21 @@ export default function RecruiterDashboard({
       return [] as any[]
     } finally {
       setCampaignsLoading(false)
+    }
+  }
+
+  const refreshCandidateInterviews = async (candidateId: number) => {
+    try {
+      const [interviews, summary] = await Promise.all([
+        api.getInterviews(candidateId),
+        api.getInterviewsSummary(candidateId),
+      ])
+      setCandidateInterviews(interviews)
+      setCandidateInterviewsSummary(summary)
+    } catch (err) {
+      console.error('Failed to load candidate interviews:', err)
+      setCandidateInterviews([])
+      setCandidateInterviewsSummary(null)
     }
   }
 
@@ -674,20 +718,9 @@ export default function RecruiterDashboard({
       const filtered = allAssessments.filter((a: any) => a.candidate_id === candidateId)
       setCandidateAssessments(filtered)
 
-      // Load candidate's interviews
-      try {
-        const interviews = await api.getInterviews(candidateId)
-        setCandidateInterviews(interviews)
-        if (interviews.length > 0) {
-          setInterviewTranscript(interviews[0].transcript)
-        } else {
-          setInterviewTranscript('')
-        }
-      } catch (err) {
-        console.error('Failed to load candidate interviews:', err)
-        setCandidateInterviews([])
-        setInterviewTranscript('')
-      }
+      // Load candidate's multi-round interviews & summary
+      setInterviewTranscript('')
+      await refreshCandidateInterviews(candidateId)
 
       // Reset evaluation and external info
       setCandidateEvaluation(null)
@@ -760,8 +793,7 @@ export default function RecruiterDashboard({
       }
       setCandidateEvaluation(evalObj)
       if (selectedCandidateId) {
-        const refreshed = await api.getInterviews(selectedCandidateId)
-        setCandidateInterviews(refreshed)
+        await refreshCandidateInterviews(selectedCandidateId)
       }
     } catch (err: any) {
       setEvaluationError(err.message || 'Evaluation generation failed')
@@ -770,77 +802,121 @@ export default function RecruiterDashboard({
     }
   }
 
+  const handleCreateInterviewRound = async (payload: {
+    interview_type: string
+    interview_date: string | null
+    transcript: string
+  }): Promise<boolean> => {
+    if (!selectedCandidateId) return false
+    setInterviewError(null)
+    try {
+      await api.createInterview({
+        candidate_id: selectedCandidateId,
+        interview_type: payload.interview_type,
+        interview_date: payload.interview_date,
+        transcript: payload.transcript,
+      })
+      await refreshCandidateInterviews(selectedCandidateId)
+      return true
+    } catch (err: any) {
+      setInterviewError(err.message || 'Failed to save interview transcript')
+      return false
+    }
+  }
+
+  const handleUpdateInterviewRound = async (
+    interviewId: number,
+    payload: {
+      interview_type: string
+      interview_date: string | null
+      transcript: string
+    }
+  ): Promise<boolean> => {
+    if (!selectedCandidateId) return false
+    setInterviewError(null)
+    try {
+      await api.updateInterview(interviewId, payload)
+      await refreshCandidateInterviews(selectedCandidateId)
+      return true
+    } catch (err: any) {
+      setInterviewError(err.message || 'Failed to update interview transcript')
+      return false
+    }
+  }
+
   const handleSaveInterview = async (e?: React.FormEvent) => {
     if (e) e.preventDefault()
-    if (!selectedCandidateId) return
+    if (!selectedCandidateId || quickInterviewSubmitLockRef.current || savingInterview) return
     const cleaned = interviewTranscript.trim()
-    if (cleaned.length < 10) {
-      setInterviewError("Interview transcript must be at least 10 characters long.")
+    if (cleaned.length < MIN_TRANSCRIPT_CHARS) {
+      setInterviewError(`Interview transcript must be at least ${MIN_TRANSCRIPT_CHARS} characters long.`)
       return
     }
+    if (cleaned.length > MAX_TRANSCRIPT_CHARS) {
+      setInterviewError(`Transcript exceeds maximum length of ${MAX_TRANSCRIPT_CHARS.toLocaleString()} characters.`)
+      return
+    }
+    if (candidateInterviews.length >= MAX_INTERVIEWS_PER_CANDIDATE) {
+      setInterviewError(`Maximum of ${MAX_INTERVIEWS_PER_CANDIDATE} interview transcripts allowed per candidate per campaign.`)
+      return
+    }
+    quickInterviewSubmitLockRef.current = true
     setSavingInterview(true)
     setInterviewError(null)
     try {
-      if (candidateInterviews.length > 0) {
-        await api.updateInterview(candidateInterviews[0].id, cleaned)
-      } else {
-        await api.createInterview({
-          candidate_id: selectedCandidateId,
-          transcript: cleaned
-        })
+      const ok = await handleCreateInterviewRound({
+        interview_type: quickInterviewType,
+        interview_date: quickInterviewDate || null,
+        transcript: cleaned,
+      })
+      if (ok) {
+        setInterviewTranscript('')
       }
-      const refreshed = await api.getInterviews(selectedCandidateId)
-      setCandidateInterviews(refreshed)
-    } catch (err: any) {
-      setInterviewError(err.message || 'Failed to save interview')
     } finally {
+      quickInterviewSubmitLockRef.current = false
       setSavingInterview(false)
     }
   }
 
-  const handleAnalyzeInterview = async (interviewId?: number) => {
-    if (!selectedCandidateId) return
-    setAnalyzingInterview(true)
+  const handleAnalyzeInterview = async (interviewId: number) => {
+    if (!selectedCandidateId || analyzingInterviewId !== null) return
+    setAnalyzingInterviewId(interviewId)
     setInterviewError(null)
     try {
-      let targetId = interviewId || candidateInterviews[0]?.id
-      const cleaned = interviewTranscript.trim()
-      if (!targetId) {
-        if (cleaned.length < 10) {
-          setInterviewError("Please enter a valid transcript before analyzing.")
-          setAnalyzingInterview(false)
-          return
-        }
-        const created = await api.createInterview({
-          candidate_id: selectedCandidateId,
-          transcript: cleaned
-        })
-        targetId = created.id
-      } else if (candidateInterviews[0]?.transcript !== cleaned) {
-        await api.updateInterview(targetId, cleaned)
-      }
-
-      await api.analyzeInterview(targetId)
-      const refreshed = await api.getInterviews(selectedCandidateId)
-      setCandidateInterviews(refreshed)
+      await api.analyzeInterview(interviewId)
+      await refreshCandidateInterviews(selectedCandidateId)
     } catch (err: any) {
       setInterviewError(err.message || 'Failed to analyze interview')
     } finally {
-      setAnalyzingInterview(false)
+      setAnalyzingInterviewId(null)
+    }
+  }
+
+  const handleQuickImportTranscriptDoc = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    if (!file) return
+    setImportingQuickDoc(true)
+    setInterviewError(null)
+    try {
+      const res = await api.parseInterviewDocument(file)
+      setInterviewTranscript(res.transcript || '')
+    } catch (err: any) {
+      setInterviewError(err.message || 'Could not import transcript document.')
+    } finally {
+      setImportingQuickDoc(false)
+      if (quickDocInputRef.current) quickDocInputRef.current.value = ''
     }
   }
 
   const handleDeleteInterview = async (interviewId: number) => {
-    if (!confirm('Are you sure you want to delete this interview record?')) return
+    if (!confirm('Are you sure you want to delete this interview round?')) return
     try {
       await api.deleteInterview(interviewId)
       if (selectedCandidateId) {
-        const refreshed = await api.getInterviews(selectedCandidateId)
-        setCandidateInterviews(refreshed)
+        await refreshCandidateInterviews(selectedCandidateId)
       }
-      setInterviewTranscript('')
     } catch (err: any) {
-      alert(err.message || 'Failed to delete interview')
+      setInterviewError(err.message || 'Failed to delete interview')
     }
   }
 
@@ -964,14 +1040,14 @@ Candidate: At 10x volume, relational databases wouldn't scale cost-effectively f
       }
       setShareTokenText(tokenLink)
       localStorage.setItem('candidate_feedback_token', data.token)
-      // Trigger Step 6 right after the share link is generated
+      // Trigger Step 8 right after the share link is generated
       if (
         onboardingStatus !== 'completed' &&
         onboardingStatus !== 'skipped' &&
-        onboardingStep <= 5
+        onboardingStep <= 7
       ) {
         dismissedThisVisitRef.current = false
-        setTimeout(() => setActiveTourStepIndex(5), 300)
+        setTimeout(() => setActiveTourStepIndex(7), 300)
       }
     } catch (err: any) {
       alert(err.message || 'Failed to generate token')
@@ -1026,24 +1102,44 @@ Candidate: At 10x volume, relational databases wouldn't scale cost-effectively f
         placement: 'left',
       },
       {
+        id: 'edit-rubric',
+        title: 'Review & Edit Evaluation Rubric',
+        description:
+          'Click Edit Rubric to customize scoring weights, minimum pass thresholds, mandatory skills, and guidelines before evaluating candidates.',
+        selector: '[data-tour="edit-rubric-btn"]',
+        fallbackSelectors: ['[data-tour="rubric-workspace"]', '[data-tour="candidates-list-panel"]'],
+        nextHint: 'Next: Bulk import candidate assessment scores below.',
+        placement: 'bottom',
+      },
+      {
         id: 'import-assessments',
         title: 'Import Assessment Scores',
         description:
-          'Bulk import candidates and assessment scores from CSV, Excel (.xlsx), or JSON instead of adding candidates one by one. Re-importing the same file updates scores cleanly without duplicates.',
+          'Bulk import candidates and assessment scores from CSV, Excel (.xlsx), or JSON instead of adding candidates one by one. Re-importing updates scores cleanly without duplicates.',
         selector: '[data-tour="add-candidate-panel"]',
-        fallbackSelectors: ['[data-tour="candidates-list-panel"]', '[data-tour="create-campaign-btn"]'],
-        nextHint: 'Next: Compare all candidates below and click Open Detail on any row.',
+        fallbackSelectors: ['[data-tour="candidates-list-panel"]'],
+        nextHint: 'Next: Compare all candidates and click Open Detail on any row.',
         placement: 'bottom',
       },
       {
         id: 'open-candidate-detail',
         title: 'Click Open Detail on a Candidate',
         description:
-          'Click Open Detail to view this candidate’s assessment marks, interview transcript, AI rubric evaluation, and shareable feedback options.',
+          'Click Open Detail to view this candidate’s assessment marks, multi-round interview transcripts, AI rubric evaluation, and shareable feedback options.',
         selector: '[data-tour="open-candidate-detail-btn"]',
         fallbackSelectors: ['[data-tour="candidates-list-panel"]'],
-        nextHint: 'Click Open Detail to continue to Step 5.',
+        nextHint: 'Click Open Detail to continue to Step 6.',
         placement: 'left',
+      },
+      {
+        id: 'interview-transcripts',
+        title: 'Multi-Round Interview Transcripts',
+        description:
+          'Save up to 5 interview rounds per candidate (HR, Technical, System Design, Behavioural). Upload a .txt, .docx, .md, .vtt, or .srt document or paste notes, and evaluate each round independently without overwriting previous results.',
+        selector: '[data-tour="interview-transcripts-panel"]',
+        fallbackSelectors: ['[data-tour="evidence-sources-bar"]'],
+        nextHint: 'Next: View the evaluation result generated below and share feedback.',
+        placement: 'top',
       },
       {
         id: 'view-evaluation-result',
@@ -1341,7 +1437,7 @@ Candidate: At 10x volume, relational databases wouldn't scale cost-effectively f
                             Help & Onboarding
                           </h4>
                           <span className="text-[10px] font-bold text-primary">
-                            {onboardingStatus === 'completed' ? 6 : Math.min(onboardingStep, 6)}/6
+                            {onboardingStatus === 'completed' ? 8 : Math.min(onboardingStep, 8)}/8
                           </span>
                         </div>
                         <p className="text-xs text-zinc-600 dark:text-zinc-300 leading-relaxed">
@@ -1746,7 +1842,10 @@ Candidate: At 10x volume, relational databases wouldn't scale cost-effectively f
               </div>
 
               {/* Rubric Review Workspace */}
-              <div className="rounded-2xl border border-gray-200/60 dark:border-zinc-900 bg-white dark:bg-zinc-950 p-6 shadow-premium space-y-6">
+              <div
+                data-tour="rubric-workspace"
+                className="rounded-2xl border border-gray-200/60 dark:border-zinc-900 bg-white dark:bg-zinc-950 p-6 shadow-premium space-y-6"
+              >
                 <div className="flex justify-between items-center pb-4 border-b border-gray-100 dark:border-zinc-900">
                   <div className="space-y-1">
                     <h3 className="text-base font-display font-bold text-zinc-900 dark:text-white flex items-center gap-2">
@@ -1778,8 +1877,9 @@ Candidate: At 10x volume, relational databases wouldn't scale cost-effectively f
                     {selectedCampaignDetail.evaluation_rubric && !isEditingRubric && (
                       <>
                         <button
+                          data-tour="edit-rubric-btn"
                           onClick={() => setIsEditingRubric(true)}
-                          className="px-3.5 py-2 rounded-xl border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-900 text-xs font-bold text-zinc-700 dark:text-zinc-300 transition-colors"
+                          className="px-3.5 py-2 rounded-xl border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-900 text-xs font-bold text-zinc-700 dark:text-zinc-300 transition-colors cursor-pointer"
                         >
                           Edit Rubric
                         </button>
@@ -2196,7 +2296,7 @@ Candidate: At 10x volume, relational databases wouldn't scale cost-effectively f
                           : 'bg-zinc-100 dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800 text-zinc-400'
                       }`}>
                         <Mic className="w-3.5 h-3.5" />
-                        Interview {candidateInterviews.length > 0 ? `(${candidateInterviews[0].status === 'analyzed' ? 'Analyzed' : 'Transcript Uploaded'})` : 'Optional'}
+                        Interview {candidateInterviews.length > 0 ? `(${candidateInterviews.filter((i) => i.status === 'analyzed').length}/${candidateInterviews.length} Evaluated)` : 'Optional'}
                       </span>
                     </div>
                   </div>
@@ -2534,276 +2634,19 @@ Candidate: At 10x volume, relational databases wouldn't scale cost-effectively f
                     </div>
                   )}
 
-                  {/* Interview Evidence & Rubric Analysis Section */}
-                  <div className="rounded-2xl border border-gray-200/60 dark:border-zinc-900 bg-white dark:bg-zinc-950 p-5 md:p-6 shadow-premium space-y-6">
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-gray-100 dark:border-zinc-900">
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <span className="text-[9px] font-bold text-emerald-500 uppercase tracking-widest block">EVIDENCE SOURCE</span>
-                          {candidateInterviews.length > 0 && (
-                            <span className={`px-2 py-0.5 rounded-md text-[9px] font-bold uppercase tracking-wider ${
-                              candidateInterviews[0].status === 'analyzed'
-                                ? 'bg-emerald-500/10 text-emerald-500 border border-emerald-500/20'
-                                : 'bg-amber-500/10 text-amber-500 border border-amber-500/20'
-                            }`}>
-                              {candidateInterviews[0].status === 'analyzed' ? 'Rubric Analyzed' : 'Analysis Pending'}
-                            </span>
-                          )}
-                        </div>
-                        <h3 className="text-base font-display font-bold text-zinc-900 dark:text-white flex items-center gap-2 mt-0.5">
-                          <Mic className="w-4 h-4 text-emerald-500" />
-                          Interview Evidence & Transcript Analysis
-                        </h3>
-                        <p className="text-xs text-zinc-400">
-                          Verbal interview data analyzed against the campaign rubric.
-                        </p>
-                      </div>
-
-                      <div className="flex items-center gap-2">
-                        {candidateInterviews.length > 0 ? (
-                          <>
-                            {candidateInterviews[0].status !== 'analyzed' && (
-                              <button
-                                onClick={() => handleAnalyzeInterview(candidateInterviews[0].id)}
-                                disabled={analyzingInterview || selectedCampaignDetail?.rubric_status !== 'approved'}
-                                className="bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold px-3 py-2 rounded-xl flex items-center gap-1.5 shadow-sm transition-all cursor-pointer"
-                              >
-                                <Sparkles className="w-3.5 h-3.5" />
-                                {analyzingInterview ? 'Analyzing Rubric...' : 'Analyze Against Rubric'}
-                              </button>
-                            )}
-                            <button
-                              onClick={() => handleDeleteInterview(candidateInterviews[0].id)}
-                              className="text-red-500 hover:text-red-600 p-2 rounded-lg hover:bg-red-500/5 transition-colors cursor-pointer"
-                              title="Delete Interview Record"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
-                          </>
-                        ) : (
-                          <button
-                            onClick={() => setImportSourceTab('interview')}
-                            className="bg-zinc-100 dark:bg-zinc-900 hover:bg-zinc-200 dark:hover:bg-zinc-800 text-zinc-800 dark:text-zinc-200 text-xs font-bold px-3 py-2 rounded-xl flex items-center gap-1.5 transition-all cursor-pointer border border-gray-200 dark:border-zinc-800"
-                          >
-                            <Plus className="w-3.5 h-3.5" /> Add Interview Transcript
-                          </button>
-                        )}
-                      </div>
-                    </div>
-
-                    {interviewError && (
-                      <div className="p-3 bg-red-500/5 border border-red-500/15 rounded-xl text-red-500 text-xs">
-                        {interviewError}
-                      </div>
-                    )}
-
-                    {candidateInterviews.length === 0 ? (
-                      <div className="p-6 rounded-xl border border-dashed border-gray-200 dark:border-zinc-800 text-center space-y-2.5">
-                        <Mic className="w-8 h-8 text-zinc-400 mx-auto" />
-                        <p className="text-xs font-bold text-zinc-700 dark:text-zinc-300">No Interview Transcript Uploaded</p>
-                        <p className="text-[11px] text-zinc-400 max-w-md mx-auto">
-                          Verbal interview data is an optional evaluation source. Switch to the <strong>Interview Transcript</strong> tab on the right to paste transcript notes from screening or technical rounds.
-                        </p>
-                        <button
-                          onClick={() => setImportSourceTab('interview')}
-                          className="mt-2 text-xs font-bold text-primary hover:underline cursor-pointer"
-                        >
-                          Open Transcript Editor &rarr;
-                        </button>
-                      </div>
-                    ) : (
-                      <div className="space-y-6">
-                        {/* Transcript snippet */}
-                        <div className="p-4 rounded-xl border border-gray-150 dark:border-zinc-900 bg-zinc-50 dark:bg-zinc-900/30 text-xs space-y-2">
-                          <div className="flex justify-between items-center">
-                            <span className="font-bold text-zinc-700 dark:text-zinc-300 flex items-center gap-1.5 text-xs">
-                              <FileText className="w-3.5 h-3.5 text-zinc-400" /> Transcript Preview
-                            </span>
-                            <span className="text-[10px] text-zinc-400 font-mono">
-                              {candidateInterviews[0].transcript.length} characters
-                            </span>
-                          </div>
-                          <p className="text-[11px] text-zinc-500 dark:text-zinc-400 font-mono whitespace-pre-wrap max-h-32 overflow-y-auto bg-white dark:bg-zinc-950 p-2.5 rounded-lg border border-gray-100 dark:border-zinc-900">
-                            {candidateInterviews[0].transcript.slice(0, 500)}
-                            {candidateInterviews[0].transcript.length > 500 && '...'}
-                          </p>
-                        </div>
-
-                        {/* Interview Analysis Details (if analyzed) */}
-                        {candidateInterviews[0].status === 'analyzed' && candidateInterviews[0].interview_analysis ? (
-                          <div className="space-y-6 text-xs">
-                            {/* Score Metrics */}
-                            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-center">
-                              <div className="p-3 bg-zinc-50 dark:bg-zinc-900/30 rounded-xl border border-gray-150 dark:border-zinc-900">
-                                <span className="text-[9px] font-bold text-zinc-400 uppercase tracking-wide block mb-0.5">Interview Score</span>
-                                <span className="font-mono font-extrabold text-base text-emerald-500">
-                                  {candidateInterviews[0].interview_analysis.interview_score ?? '--'}/100
-                                </span>
-                              </div>
-                              <div className="p-3 bg-zinc-50 dark:bg-zinc-900/30 rounded-xl border border-gray-150 dark:border-zinc-900">
-                                <span className="text-[9px] font-bold text-zinc-400 uppercase tracking-wide block mb-0.5">Technical</span>
-                                <span className="font-mono font-bold text-sm text-zinc-900 dark:text-white">
-                                  {candidateInterviews[0].interview_analysis.technical_rating ?? '--'}/10
-                                </span>
-                              </div>
-                              <div className="p-3 bg-zinc-50 dark:bg-zinc-900/30 rounded-xl border border-gray-150 dark:border-zinc-900">
-                                <span className="text-[9px] font-bold text-zinc-400 uppercase tracking-wide block mb-0.5">Problem Solving</span>
-                                <span className="font-mono font-bold text-sm text-zinc-900 dark:text-white">
-                                  {candidateInterviews[0].interview_analysis.problem_solving_rating ?? '--'}/10
-                                </span>
-                              </div>
-                              <div className="p-3 bg-zinc-50 dark:bg-zinc-900/30 rounded-xl border border-gray-150 dark:border-zinc-900">
-                                <span className="text-[9px] font-bold text-zinc-400 uppercase tracking-wide block mb-0.5">Communication</span>
-                                <span className="font-mono font-bold text-sm text-zinc-900 dark:text-white">
-                                  {candidateInterviews[0].interview_analysis.communication_rating ?? '--'}/10
-                                </span>
-                              </div>
-                              <div className="p-3 bg-zinc-50 dark:bg-zinc-900/30 rounded-xl border border-gray-150 dark:border-zinc-900 col-span-2 sm:col-span-1">
-                                <span className="text-[9px] font-bold text-zinc-400 uppercase tracking-wide block mb-0.5">Role Fit</span>
-                                <span className="font-mono font-bold text-sm text-zinc-900 dark:text-white">
-                                  {candidateInterviews[0].interview_analysis.role_fit_rating ?? '--'}/10
-                                </span>
-                              </div>
-                            </div>
-
-                            {/* AI Summary */}
-                            <div className="p-4 rounded-xl border border-gray-150 dark:border-zinc-900 bg-zinc-50 dark:bg-zinc-900/30 space-y-1.5">
-                              <h4 className="font-bold text-zinc-800 dark:text-zinc-200 text-xs">AI Interview Assessment Summary</h4>
-                              <p className="text-zinc-600 dark:text-zinc-400 leading-relaxed text-[11px]">
-                                {candidateInterviews[0].interview_analysis.summary}
-                              </p>
-                            </div>
-
-                            {/* Strengths and Areas to Improve */}
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                              <div className="space-y-2">
-                                <h4 className="font-bold text-zinc-700 dark:text-zinc-300 uppercase tracking-wider text-[10px] flex items-center gap-1.5">
-                                  <CheckCircle className="w-3.5 h-3.5 text-accent" /> Key Interview Strengths
-                                </h4>
-                                <ul className="list-disc list-inside space-y-1 text-zinc-600 dark:text-zinc-400 text-[11px]">
-                                  {candidateInterviews[0].interview_analysis.strengths?.map((s: string, idx: number) => (
-                                    <li key={idx}>{s}</li>
-                                  ))}
-                                </ul>
-                              </div>
-
-                              <div className="space-y-2">
-                                <h4 className="font-bold text-zinc-700 dark:text-zinc-300 uppercase tracking-wider text-[10px] flex items-center gap-1.5">
-                                  <AlertTriangle className="w-3.5 h-3.5 text-amber-500" /> Areas to Probe / Improve
-                                </h4>
-                                <ul className="list-disc list-inside space-y-1 text-zinc-600 dark:text-zinc-400 text-[11px]">
-                                  {candidateInterviews[0].interview_analysis.areas_to_improve?.map((s: string, idx: number) => (
-                                    <li key={idx}>{s}</li>
-                                  ))}
-                                </ul>
-                              </div>
-                            </div>
-
-                            {/* Skills Demonstrated Badges */}
-                            {candidateInterviews[0].interview_analysis.skills_demonstrated?.length > 0 && (
-                              <div className="space-y-2">
-                                <h4 className="font-bold text-zinc-700 dark:text-zinc-300 uppercase tracking-wider text-[10px]">
-                                  Skills Demonstrated During Interview
-                                </h4>
-                                <div className="flex flex-wrap gap-1.5">
-                                  {candidateInterviews[0].interview_analysis.skills_demonstrated.map((s: string, idx: number) => (
-                                    <span
-                                      key={idx}
-                                      className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-emerald-500 text-[10px] font-bold"
-                                    >
-                                      <Check className="w-3 h-3" /> {s}
-                                    </span>
-                                  ))}
-                                </div>
-                              </div>
-                            )}
-
-                            {/* Traceable Evidence Table */}
-                            {candidateInterviews[0].interview_analysis.evidence?.length > 0 && (
-                              <div className="space-y-2.5">
-                                <h4 className="font-bold text-zinc-800 dark:text-zinc-200 text-xs">
-                                  Rubric-Aligned Evidence Points
-                                </h4>
-                                <div className="overflow-x-auto rounded-xl border border-gray-150 dark:border-zinc-900">
-                                  <table className="w-full text-left border-collapse text-xs">
-                                    <thead>
-                                      <tr className="bg-zinc-50 dark:bg-zinc-900/50 text-[10px] font-bold uppercase tracking-wider text-zinc-400 border-b border-gray-150 dark:border-zinc-900">
-                                        <th className="p-3 w-1/4">Competency</th>
-                                        <th className="p-3 w-1/5 text-center">Status</th>
-                                        <th className="p-3">Verifiable Observation / Quote</th>
-                                      </tr>
-                                    </thead>
-                                    <tbody className="divide-y divide-gray-150 dark:divide-zinc-900 text-zinc-800 dark:text-zinc-200">
-                                      {candidateInterviews[0].interview_analysis.evidence.map((ev: any, idx: number) => (
-                                        <tr key={idx} className="hover:bg-zinc-50/50 dark:hover:bg-zinc-900/20">
-                                          <td className="p-3 font-semibold text-zinc-900 dark:text-white">
-                                            {ev.competency}
-                                          </td>
-                                          <td className="p-3 text-center">
-                                            <span className={`inline-flex px-2 py-0.5 rounded-md text-[9px] font-bold uppercase tracking-wider ${
-                                              ev.demonstrated === 'demonstrated'
-                                                ? 'bg-emerald-500/10 text-emerald-500 border border-emerald-500/20'
-                                                : ev.demonstrated === 'not_demonstrated'
-                                                ? 'bg-red-500/10 text-red-500 border border-red-500/20'
-                                                : 'bg-amber-500/10 text-amber-500 border border-amber-500/20'
-                                            }`}>
-                                              {ev.demonstrated?.replace('_', ' ')}
-                                            </span>
-                                          </td>
-                                          <td className="p-3 text-[11px] leading-relaxed text-zinc-600 dark:text-zinc-300">
-                                            <p>{ev.observation}</p>
-                                            {ev.quote && (
-                                              <p className="mt-1 text-[10px] italic text-zinc-400 border-l-2 border-primary/40 pl-2">
-                                                "{ev.quote}"
-                                              </p>
-                                            )}
-                                          </td>
-                                        </tr>
-                                      ))}
-                                    </tbody>
-                                  </table>
-                                </div>
-                              </div>
-                            )}
-
-                            {/* Suggested Follow-up Questions */}
-                            {candidateInterviews[0].interview_analysis.follow_up_questions?.length > 0 && (
-                              <div className="p-4 rounded-xl bg-primary/5 border border-primary/15 space-y-2">
-                                <h4 className="font-bold text-primary text-xs flex items-center gap-1.5">
-                                  <MessageSquare className="w-3.5 h-3.5" /> Suggested Follow-up Questions for Next Round
-                                </h4>
-                                <ul className="list-disc list-inside space-y-1 text-zinc-700 dark:text-zinc-300 text-[11px]">
-                                  {candidateInterviews[0].interview_analysis.follow_up_questions.map((q: string, idx: number) => (
-                                    <li key={idx}>{q}</li>
-                                  ))}
-                                </ul>
-                              </div>
-                            )}
-
-                            {/* Re-analyze action */}
-                            <div className="flex justify-end pt-2">
-                              <button
-                                onClick={() => handleAnalyzeInterview(candidateInterviews[0].id)}
-                                disabled={analyzingInterview}
-                                className="text-xs text-primary font-bold hover:underline cursor-pointer flex items-center gap-1"
-                              >
-                                <Sparkles className="w-3.5 h-3.5" /> Re-run Interview Analysis
-                              </button>
-                            </div>
-                          </div>
-                        ) : (
-                          <div className="p-4 rounded-xl bg-amber-500/5 border border-amber-500/20 space-y-2">
-                            <p className="text-xs font-bold text-amber-600 dark:text-amber-400">
-                              Transcript ready for AI evaluation
-                            </p>
-                            <p className="text-[11px] text-zinc-400">
-                              Click "Analyze Against Rubric" to evaluate this verbal transcript against your approved campaign competencies.
-                            </p>
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
+                  {/* Multi-Round Interview Transcripts & Independent Evaluations */}
+                  <InterviewTranscriptsSection
+                    interviews={candidateInterviews}
+                    summary={candidateInterviewsSummary}
+                    rubricApproved={selectedCampaignDetail?.rubric_status === 'approved'}
+                    error={interviewError}
+                    onClearError={() => setInterviewError(null)}
+                    onCreate={handleCreateInterviewRound}
+                    onUpdate={handleUpdateInterviewRound}
+                    onDelete={handleDeleteInterview}
+                    onAnalyze={handleAnalyzeInterview}
+                    analyzingId={analyzingInterviewId}
+                  />
 
                   {/* Recruiter-Only Evaluation View */}
                   {candidateEvaluation && (
@@ -3148,31 +2991,75 @@ Candidate: At 10x volume, relational databases wouldn't scale cost-effectively f
                       <div>
                         <div className="flex justify-between items-center mb-1">
                           <h3 className="text-sm font-display font-bold text-zinc-900 dark:text-white text-left">
-                            Interview Transcript
+                            Add Interview Round
                           </h3>
-                          <button
-                            type="button"
-                            onClick={handlePopulateSampleInterview}
-                            className="text-[10px] text-primary font-bold hover:underline cursor-pointer"
-                          >
-                            Load Sample
-                          </button>
+                          <span className="text-[10px] font-mono font-bold text-zinc-400">
+                            {candidateInterviews.length}/{MAX_INTERVIEWS_PER_CANDIDATE} used
+                          </span>
                         </div>
                         <p className="text-[10px] text-zinc-400 mb-3 text-left font-semibold">
-                          Paste conversation transcripts or notes. Evaluated against campaign rubric competencies.
+                          Saves a new round without overwriting previous evaluations ({Math.max(0, MAX_INTERVIEWS_PER_CANDIDATE - candidateInterviews.length)} remaining).
                         </p>
 
                         <form onSubmit={handleSaveInterview} className="space-y-3 text-left">
                           <div className="space-y-1">
+                            <label className="text-[9px] font-bold text-zinc-400 uppercase tracking-wide">Interview Type</label>
+                            <select
+                              value={quickInterviewType}
+                              onChange={(e) => setQuickInterviewType(e.target.value)}
+                              className="w-full px-3 py-2 rounded-lg border border-gray-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/50 text-zinc-900 dark:text-white text-xs focus:outline-none"
+                            >
+                              {INTERVIEW_TYPES.map((t) => (
+                                <option key={t} value={t}>{t}</option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <div className="space-y-1">
+                            <label className="text-[9px] font-bold text-zinc-400 uppercase tracking-wide">Interview Date</label>
+                            <input
+                              type="date"
+                              value={quickInterviewDate}
+                              onChange={(e) => setQuickInterviewDate(e.target.value)}
+                              className="w-full px-3 py-2 rounded-lg border border-gray-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/50 text-zinc-900 dark:text-white text-xs focus:outline-none"
+                            />
+                          </div>
+
+                          <div className="space-y-1">
                             <div className="flex justify-between items-center text-[9px] text-zinc-400">
                               <label className="font-bold uppercase tracking-wide">Transcript Notes</label>
-                              <span className={interviewTranscript.trim().length >= 10 && interviewTranscript.length <= 50000 ? 'text-zinc-400' : 'text-amber-500 font-bold'}>
-                                {interviewTranscript.length.toLocaleString()} / 50,000 chars
-                              </span>
+                              <div className="flex items-center gap-2">
+                                <input
+                                  ref={quickDocInputRef}
+                                  type="file"
+                                  accept=".txt,.docx,.md,.vtt,.srt"
+                                  className="hidden"
+                                  onChange={handleQuickImportTranscriptDoc}
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => quickDocInputRef.current?.click()}
+                                  disabled={importingQuickDoc}
+                                  className="text-primary font-bold hover:underline cursor-pointer disabled:opacity-50"
+                                >
+                                  {importingQuickDoc ? 'Importing...' : 'Import Doc'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={handlePopulateSampleInterview}
+                                  className="text-primary font-bold hover:underline cursor-pointer"
+                                >
+                                  Sample
+                                </button>
+                                <span className={interviewTranscript.trim().length >= MIN_TRANSCRIPT_CHARS && interviewTranscript.length <= MAX_TRANSCRIPT_CHARS ? 'text-zinc-400' : 'text-amber-500 font-bold'}>
+                                  {interviewTranscript.length.toLocaleString()} / {MAX_TRANSCRIPT_CHARS.toLocaleString()}
+                                </span>
+                              </div>
                             </div>
                             <textarea
                               required
-                              rows={14}
+                              rows={10}
+                              maxLength={MAX_TRANSCRIPT_CHARS}
                               placeholder="Interviewer: Can you explain your experience with distributed systems?&#10;Candidate: Yes, in my previous role..."
                               value={interviewTranscript}
                               onChange={(e) => setInterviewTranscript(e.target.value)}
@@ -3186,27 +3073,22 @@ Candidate: At 10x volume, relational databases wouldn't scale cost-effectively f
                             </div>
                           )}
 
-                          <div className="flex flex-col gap-2 pt-1">
-                            <button
-                              type="submit"
-                              disabled={savingInterview || interviewTranscript.trim().length < 10}
-                              className="w-full bg-primary hover:bg-primary-hover disabled:opacity-50 text-white text-xs font-bold py-2.5 rounded-xl transition-all cursor-pointer shadow-sm"
-                            >
-                              {savingInterview ? 'Saving...' : candidateInterviews.length > 0 ? 'Update Interview Transcript' : 'Save Interview Transcript'}
-                            </button>
-
-                            {selectedCampaignDetail?.rubric_status === 'approved' && (
-                              <button
-                                type="button"
-                                onClick={() => handleAnalyzeInterview()}
-                                disabled={analyzingInterview || interviewTranscript.trim().length < 10}
-                                className="w-full bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold py-2.5 rounded-xl transition-all cursor-pointer shadow-sm flex items-center justify-center gap-1.5"
-                              >
-                                <Sparkles className="w-3.5 h-3.5" />
-                                {analyzingInterview ? 'Analyzing Against Rubric...' : 'Save & Analyze Against Rubric'}
-                              </button>
-                            )}
-                          </div>
+                          <button
+                            type="submit"
+                            disabled={
+                              savingInterview ||
+                              candidateInterviews.length >= MAX_INTERVIEWS_PER_CANDIDATE ||
+                              interviewTranscript.trim().length < MIN_TRANSCRIPT_CHARS ||
+                              interviewTranscript.length > MAX_TRANSCRIPT_CHARS
+                            }
+                            className="w-full bg-primary hover:bg-primary-hover disabled:opacity-50 text-white text-xs font-bold py-2.5 rounded-xl transition-all cursor-pointer shadow-sm"
+                          >
+                            {candidateInterviews.length >= MAX_INTERVIEWS_PER_CANDIDATE
+                              ? `Limit Reached (${MAX_INTERVIEWS_PER_CANDIDATE}/${MAX_INTERVIEWS_PER_CANDIDATE})`
+                              : savingInterview
+                              ? 'Saving Round...'
+                              : 'Save Interview Round'}
+                          </button>
                         </form>
                       </div>
                     )}

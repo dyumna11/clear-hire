@@ -1,6 +1,29 @@
-from datetime import datetime
-from typing import Optional, List
+from datetime import date, datetime
+from typing import Literal, Optional, List
 from pydantic import BaseModel, ConfigDict, Field
+
+
+ALLOWED_INTERVIEW_TYPES = (
+    "HR Screening",
+    "Technical Round 1",
+    "Technical Round 2",
+    "System Design",
+    "Behavioural",
+    "Other",
+)
+
+InterviewTypeLiteral = Literal[
+    "HR Screening",
+    "Technical Round 1",
+    "Technical Round 2",
+    "System Design",
+    "Behavioural",
+    "Other",
+]
+
+MAX_INTERVIEWS_PER_CANDIDATE_CAMPAIGN = 5
+MIN_TRANSCRIPT_CHARS = 10
+MAX_TRANSCRIPT_CHARS = 50000
 
 
 class InterviewEvidenceItem(BaseModel):
@@ -29,11 +52,15 @@ class InterviewAnalysisSchema(BaseModel):
 class InterviewCreate(BaseModel):
     candidate_id: int
     campaign_id: Optional[int] = None
-    transcript: str = Field(..., min_length=10, max_length=50000, description="Interview transcript")
+    interview_type: InterviewTypeLiteral = "Other"
+    interview_date: Optional[date] = None
+    transcript: str = Field(..., min_length=MIN_TRANSCRIPT_CHARS, max_length=MAX_TRANSCRIPT_CHARS, description="Interview transcript")
 
 
 class InterviewUpdate(BaseModel):
-    transcript: Optional[str] = Field(None, min_length=10, max_length=50000)
+    interview_type: Optional[InterviewTypeLiteral] = None
+    interview_date: Optional[date] = None
+    transcript: Optional[str] = Field(None, min_length=MIN_TRANSCRIPT_CHARS, max_length=MAX_TRANSCRIPT_CHARS)
     status: Optional[str] = None
 
 
@@ -41,6 +68,8 @@ class InterviewResponse(BaseModel):
     id: int
     candidate_id: int
     campaign_id: int
+    interview_type: str = "Other"
+    interview_date: Optional[date] = None
     transcript: str
     status: str
     interview_analysis: Optional[dict] = None

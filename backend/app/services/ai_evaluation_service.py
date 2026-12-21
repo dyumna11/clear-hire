@@ -356,6 +356,10 @@ Candidate Information:
 
 {assessment_context}
 
+Interview Metadata:
+- Interview Type: {getattr(interview, "interview_type", "Other") or "Other"}
+- Interview Date: {getattr(interview, "interview_date", None) or "Not Specified"}
+
 Interview Transcript:
 \"\"\"
 {interview.transcript}
@@ -427,15 +431,23 @@ def generate_multi_source_evaluation(campaign, candidate, assessments=None, inte
     interview_section = "No interview evidence available."
     if interviews and len(interviews) > 0:
         sources_available.append("Interview")
+        evaluated_rounds = [i for i in interviews if i.status == "analyzed" and i.interview_analysis]
+        pending_rounds = [i for i in interviews if i not in evaluated_rounds]
         int_details = []
         for i in interviews:
-            analysis_str = json.dumps(i.interview_analysis, indent=2) if i.interview_analysis else "Not analyzed yet"
+            r_type = getattr(i, "interview_type", "Other") or "Other"
+            r_date = getattr(i, "interview_date", None) or "Date not specified"
+            analysis_str = json.dumps(i.interview_analysis, indent=2) if i.interview_analysis else "PENDING EVALUATION (not yet analyzed)"
             int_details.append(
-                f"- Interview #{i.id} (Status: {i.status}):\n"
-                f"  AI Analysis Summary: {analysis_str}\n"
-                f"  Transcript Excerpt:\n  \"\"\"\n  {i.transcript[:2000]}...\n  \"\"\""
+                f"- Round #{i.id} [{r_type}] ({r_date}) — Status: {i.status}:\n"
+                f"  Individual Round Analysis: {analysis_str}\n"
+                f"  Transcript Excerpt:\n  \"\"\"\n  {i.transcript[:1500]}...\n  \"\"\""
             )
-        interview_section = "Interview Evidence:\n" + "\n".join(int_details)
+        round_status_header = (
+            f"Interview Rounds Summary: {len(evaluated_rounds)} of {len(interviews)} evaluated"
+            + (f", {len(pending_rounds)} still pending evaluation." if pending_rounds else ".")
+        )
+        interview_section = f"Interview Evidence:\n{round_status_header}\n" + "\n".join(int_details)
 
     prompt = f"""
 You are an expert technical hiring evaluator at ClearHire synthesizing multiple evaluation sources.
@@ -474,7 +486,8 @@ CRITICAL INSTRUCTIONS:
    - RECOMMENDATION: final hiring recommendation (Hire, Borderline, No Hire).
    Remember: The recruiter remains the final decision-maker.
 5. In evidence_summary, list traceable findings for each available source (e.g. Source: 'Assessment', Point: 'Coding score', Detail: 'Scored 85/100'; Source: 'Interview', Point: 'DSA Knowledge', Detail: 'Explained Dijkstra algorithm with O((V+E)logV) complexity').
-6. Generate constructive, candidate-friendly feedback (personalized_feedback and suggested_topics) based ONLY on their own performance.
-7. CANDIDATE FEEDBACK SECURITY: The candidate feedback must NOT reveal recruiter hiring notes, internal thresholds, confidential company guidelines, other candidates, ranking, internal recommendation, confidence score, internal rubric weights, or recruiter-only reasoning.
+6. MULTI-ROUND INTERVIEW SYNTHESIS: Consider ALL completed interview rounds according to their relevance (e.g., Technical / System Design rounds carry more weight on technical depth; HR / Behavioural rounds on communication and role fit). DO NOT simply average round scores blindly — highlight score divergence or weak rounds explicitly, and clearly note if some rounds are still pending evaluation.
+7. Generate constructive, candidate-friendly feedback (personalized_feedback and suggested_topics) based ONLY on their own performance.
+8. CANDIDATE FEEDBACK SECURITY: The candidate feedback must NOT reveal recruiter hiring notes, internal thresholds, confidential company guidelines, other candidates, ranking, internal recommendation, confidence score, internal rubric weights, or recruiter-only reasoning.
 """
     return _call_gemini_with_fallback(prompt, MultiSourceEvaluationResult)

@@ -303,7 +303,35 @@ export const api = {
     return handleResponse(res);
   },
 
-  async createInterview(payload: { candidate_id: number; transcript: string }) {
+  async getInterviewsSummary(candidateId: number) {
+    const res = await fetch(`${API_URL}/interviews/candidate/${candidateId}/summary`, {
+      method: 'GET',
+      headers: {
+        ...getAuthHeaders(),
+      },
+    });
+    return handleResponse(res);
+  },
+
+  async parseInterviewDocument(file: File) {
+    const formData = new FormData();
+    formData.append('file', file);
+    const res = await fetch(`${API_URL}/interviews/parse-document`, {
+      method: 'POST',
+      headers: {
+        ...getAuthHeaders(),
+      },
+      body: formData,
+    });
+    return handleResponse(res);
+  },
+
+  async createInterview(payload: {
+    candidate_id: number;
+    transcript: string;
+    interview_type: string;
+    interview_date?: string | null;
+  }) {
     const res = await fetch(`${API_URL}/interviews/`, {
       method: 'POST',
       headers: {
@@ -315,14 +343,24 @@ export const api = {
     return handleResponse(res);
   },
 
-  async updateInterview(interviewId: number, transcript: string) {
+  async updateInterview(
+    interviewId: number,
+    payload:
+      | string
+      | {
+          transcript?: string;
+          interview_type?: string;
+          interview_date?: string | null;
+        }
+  ) {
+    const body = typeof payload === 'string' ? { transcript: payload } : payload;
     const res = await fetch(`${API_URL}/interviews/${interviewId}`, {
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
         ...getAuthHeaders(),
       },
-      body: JSON.stringify({ transcript }),
+      body: JSON.stringify(body),
     });
     return handleResponse(res);
   },

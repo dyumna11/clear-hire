@@ -1,6 +1,6 @@
 import secrets
 import threading
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.exc import IntegrityError
@@ -162,6 +162,163 @@ DEMO_CANDIDATE_SEEDS = [
 ]
 
 
+DEMO_INTERVIEW_SEEDS = [
+    {
+        "candidate_name": "Alice Johnson",
+        "interview_type": "HR Screening",
+        "interview_date": date(2026, 12, 8),
+        "status": "analyzed",
+        "transcript": (
+            "Interviewer: Hi Alice, thanks for joining today. What interests you about this SDE Internship?\n"
+            "Candidate: I love building clean Python APIs and want to contribute to explainable software systems.\n"
+            "Interviewer: Tell us about your collaboration style on team projects.\n"
+            "Candidate: I write clear documentation, share early prototypes for feedback, and communicate blockers quickly."
+        ),
+        "interview_analysis": {
+            "technical_rating": 7,
+            "problem_solving_rating": 8,
+            "communication_rating": 8,
+            "role_fit_rating": 9,
+            "overall_interview_score": 81,
+            "strengths": ["Clear motivation and ownership", "Strong collaborative communication"],
+            "areas_to_improve": ["Probe deeper on production debugging under load"],
+            "skills_demonstrated": ["Python", "Communication", "Collaboration"],
+            "skills_not_demonstrated": ["System Design"],
+            "evidence": [
+                {
+                    "competency": "Communication",
+                    "observation": "Articulated clear workflow habits around documentation and proactive blocker escalation.",
+                    "assessment": "demonstrated",
+                }
+            ],
+            "concerns": [],
+            "follow_up_questions": ["Walk through a challenging debugging incident from start to finish."],
+            "summary": "Strong cultural and role alignment with articulate communication.",
+        },
+    },
+    {
+        "candidate_name": "Alice Johnson",
+        "interview_type": "Technical Round 1",
+        "interview_date": date(2026, 12, 11),
+        "status": "analyzed",
+        "transcript": (
+            "Interviewer: Given a stream of events, how would you detect duplicate IDs efficiently in Python?\n"
+            "Candidate: For bounded windows I would use a deque paired with a hash set for O(1) lookups and eviction. "
+            "At scale across workers, I would move deduplication into Redis with TTL keys.\n"
+            "Interviewer: What about recursion depth limits on a deep tree traversal?\n"
+            "Candidate: I would rewrite DFS iteratively using an explicit stack to avoid RecursionError and keep memory predictable."
+        ),
+        "interview_analysis": {
+            "technical_rating": 9,
+            "problem_solving_rating": 9,
+            "communication_rating": 8,
+            "role_fit_rating": 8,
+            "overall_interview_score": 88,
+            "strengths": ["Optimal data-structure selection (deque + hash set)", "Clean iterative conversion to avoid stack overflow"],
+            "areas_to_improve": ["Could detail distributed clock-skew edge cases"],
+            "skills_demonstrated": ["Python", "Algorithms", "Data Structures", "Redis"],
+            "skills_not_demonstrated": ["FastAPI"],
+            "evidence": [
+                {
+                    "competency": "Algorithms & DSA",
+                    "observation": "Selected O(1) amortized deduplication structure and iterative DFS trade-offs accurately.",
+                    "assessment": "demonstrated",
+                }
+            ],
+            "concerns": [],
+            "follow_up_questions": ["How would you handle Redis failover without allowing duplicate processing?"],
+            "summary": "Strong technical round demonstrating crisp DSA fluency and practical scaling instincts.",
+        },
+    },
+    {
+        "candidate_name": "Marcus Chen",
+        "interview_type": "System Design",
+        "interview_date": date(2026, 12, 12),
+        "status": "analyzed",
+        "transcript": (
+            "Interviewer: Design a notification service supporting email and webhook retries at 50k events/min.\n"
+            "Candidate: I would decouple ingestion via Kafka, store idempotency keys in PostgreSQL, "
+            "use exponential backoff queues with dead-letter topics for poison messages, and enforce per-tenant rate limits."
+        ),
+        "interview_analysis": {
+            "technical_rating": 10,
+            "problem_solving_rating": 9,
+            "communication_rating": 9,
+            "role_fit_rating": 9,
+            "overall_interview_score": 93,
+            "strengths": ["End-to-end reliability thinking (idempotency, DLQ, backoff)", "Strong multi-tenant rate-limiting awareness"],
+            "areas_to_improve": ["Briefly skim over webhook signature verification details"],
+            "skills_demonstrated": ["System Design", "Kafka", "PostgreSQL", "Python"],
+            "skills_not_demonstrated": [],
+            "evidence": [
+                {
+                    "competency": "System Architecture",
+                    "observation": "Designed fault-tolerant queue architecture with DLQ and per-tenant throttling.",
+                    "assessment": "demonstrated",
+                }
+            ],
+            "concerns": [],
+            "follow_up_questions": ["How would you cryptographically sign outgoing webhooks?"],
+            "summary": "Exceptional system design depth well above internship bar.",
+        },
+    },
+    {
+        "candidate_name": "Marcus Chen",
+        "interview_type": "Behavioural",
+        "interview_date": date(2026, 12, 15),
+        "status": "draft",
+        "transcript": (
+            "Interviewer: Tell us about a time you disagreed with a technical decision on your team.\n"
+            "Candidate: A teammate proposed storing large JSON blobs inside our hot user table. "
+            "I benchmarked index bloat on staging, shared the query latency impact, and we agreed to split it into a separate table."
+        ),
+        "interview_analysis": None,
+    },
+]
+
+
+def _ensure_demo_interviews(db: Session, campaign, candidate_model, interview_model) -> bool:
+    """Idempotently seed sample multi-round interview transcripts without duplicating existing rounds."""
+    candidates = (
+        db.query(candidate_model)
+        .filter(candidate_model.campaign_id == campaign.id)
+        .all()
+    )
+    by_name = {c.name.strip().lower(): c for c in candidates}
+    added = False
+
+    for seed in DEMO_INTERVIEW_SEEDS:
+        cand = by_name.get(seed["candidate_name"].strip().lower())
+        if not cand:
+            continue
+        exists = (
+            db.query(interview_model.id)
+            .filter(
+                interview_model.candidate_id == cand.id,
+                interview_model.campaign_id == campaign.id,
+                interview_model.interview_type == seed["interview_type"],
+            )
+            .first()
+        )
+        if exists:
+            continue
+
+        db.add(
+            interview_model(
+                candidate_id=cand.id,
+                campaign_id=campaign.id,
+                interview_type=seed["interview_type"],
+                interview_date=seed["interview_date"],
+                transcript=seed["transcript"],
+                status=seed["status"],
+                interview_analysis=seed["interview_analysis"],
+            )
+        )
+        added = True
+
+    return added
+
+
 def _ensure_demo_candidates(
     db: Session,
     campaign,
@@ -292,6 +449,7 @@ def demo_login(
     from app.models.candidate import Candidate
     from app.models.assessment import Assessment
     from app.models.evaluation import Evaluation
+    from app.models.interview import Interview
     from app.core.security import hash_password, create_access_token
     from app.repositories.auth_repository import get_recruiter_by_email
 
@@ -299,7 +457,7 @@ def demo_login(
     #    before touching or creating any Company rows.
     recruiter = _resolve_existing_demo_recruiter(db, Company, Campaign, get_recruiter_by_email)
 
-    # Idempotently enrich the seeded demo campaign with additional comparison candidates
+    # Idempotently enrich the seeded demo campaign with comparison candidates & interview transcripts
     if recruiter:
         seeded_campaign = (
             db.query(Campaign)
@@ -311,7 +469,10 @@ def demo_login(
         )
         if seeded_campaign:
             with _demo_seed_lock:
-                if _ensure_demo_candidates(db, seeded_campaign, Candidate, Assessment, Evaluation):
+                changed = _ensure_demo_candidates(db, seeded_campaign, Candidate, Assessment, Evaluation)
+                if _ensure_demo_interviews(db, seeded_campaign, Candidate, Interview):
+                    changed = True
+                if changed:
                     db.commit()
 
     # 2. First-time atomic, concurrency-safe seeding.
@@ -372,6 +533,7 @@ def demo_login(
                     db.flush()
 
                     _ensure_demo_candidates(db, campaign, Candidate, Assessment, Evaluation)
+                    _ensure_demo_interviews(db, campaign, Candidate, Interview)
                     db.commit()
                     db.refresh(recruiter)
                 except IntegrityError:

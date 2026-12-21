@@ -1,5 +1,5 @@
-from datetime import datetime
-from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, JSON
+from datetime import date, datetime
+from sqlalchemy import Date, DateTime, ForeignKey, Integer, String, Text, JSON
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.sql import func
 
@@ -21,6 +21,18 @@ class Interview(Base):
         ForeignKey("campaigns.id", ondelete="CASCADE"),
         nullable=False,
         index=True,
+    )
+
+    interview_type: Mapped[str] = mapped_column(
+        String(80),
+        default="Other",
+        server_default="Other",
+        nullable=False,
+    )
+
+    interview_date: Mapped[date | None] = mapped_column(
+        Date,
+        nullable=True,
     )
 
     transcript: Mapped[str] = mapped_column(

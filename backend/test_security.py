@@ -8,8 +8,10 @@ Run with:
     cd backend && venv/bin/python -m unittest test_security -v
 """
 import hashlib
+import io
 import logging
 import unittest
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
@@ -502,6 +504,17 @@ class ClearHireSecurityTestCase(unittest.TestCase):
             self.assertEqual(len(cands), 5)
             alice_count = sum(1 for c in cands if c.name == "Alice Johnson")
             self.assertEqual(alice_count, 1)
+            # Seeds sample multi-round interview transcripts (2 for Alice, 2 for Marcus)
+            demo_interviews = db.query(Interview).filter(Interview.campaign_id == legacy_camp_id).all()
+            self.assertEqual(len(demo_interviews), 4)
+        finally:
+            db.close()
+
+        # Calling demo-login again does NOT duplicate interviews
+        self.assertEqual(self.client.post("/auth/demo-login").status_code, 200)
+        db = TestingSessionLocal()
+        try:
+            self.assertEqual(db.query(Interview).filter(Interview.campaign_id == legacy_camp_id).count(), 4)
         finally:
             db.close()
 
@@ -574,6 +587,229 @@ class ClearHireSecurityTestCase(unittest.TestCase):
             headers=self.t["headers_a"],
         )
         self.assertEqual(bad_ext.status_code, 400)
+
+    # 8. Multi-round interview transcripts, limits, editing, deletion, summary & isolation
+    def test_multi_round_interviews_limits_and_summary(self) -> None:
+        # Already 1 draft interview exists on cand_a from setUp
+        cand_a_id = self.t["cand_a_id"]
+        headers_a = self.t["headers_a"]
+        headers_b = self.t["headers_b"]
+
+        # Reject invalid interview type
+        bad_type = self.client.post(
+            "/interviews/",
+            json={"candidate_id": cand_a_id, "interview_type": "Invalid Round", "transcript": "A" * 30},
+            headers=headers_a,
+        )
+        self.assertIn(bad_type.status_code, {400, 422})
+
+        # Reject > 50,000 char transcript
+        too_long = self.client.post(
+            "/interviews/",
+            json={"candidate_id": cand_a_id, "interview_type": "HR Screening", "transcript": "A" * 50001},
+            headers=headers_a,
+        )
+        self.assertIn(too_long.status_code, {400, 422})
+
+        # Cross-company cannot create, list, summary, read, edit, delete, or analyze cand_a's interviews
+        self.assertEqual(
+            self.client.post(
+                "/interviews/",
+                json={"candidate_id": cand_a_id, "interview_type": "HR Screening", "transcript": "Cross company attempt"},
+                headers=headers_b,
+            ).status_code,
+            404,
+        )
+        self.assertEqual(self.client.get(f"/interviews/candidate/{cand_a_id}", headers=headers_b).status_code, 404)
+        self.assertEqual(self.client.get(f"/interviews/candidate/{cand_a_id}/summary", headers=headers_b).status_code, 404)
+        self.assertEqual(self.client.get(f"/interviews/{self.t['interview_a_id']}", headers=headers_b).status_code, 404)
+        self.assertEqual(
+            self.client.put(
+                f"/interviews/{self.t['interview_a_id']}",
+                json={"interview_type": "Behavioural"},
+                headers=headers_b,
+            ).status_code,
+            404,
+        )
+        self.assertEqual(self.client.delete(f"/interviews/{self.t['interview_a_id']}", headers=headers_b).status_code, 404)
+
+        # Add 4 more rounds (total becomes 5: existing + HR Screening + Technical Round 1 + System Design + Behavioural)
+        created_ids = [self.t["interview_a_id"]]
+        rounds = [
+            ("HR Screening", "2026-12-01", "Interviewer: Why this role? Candidate: Excited about ClearHire."),
+            ("Technical Round 1", "2026-12-03", "Interviewer: Explain hash maps. Candidate: O(1) average lookup."),
+            ("System Design", "2026-12-05", "Interviewer: Design a queue. Candidate: Kafka + partitioned consumers."),
+            ("Behavioural", "2026-12-07", "Interviewer: Conflict example? Candidate: Aligned team via metrics."),
+        ]
+        for r_type, r_date, r_text in rounds:
+            res = self.client.post(
+                "/interviews/",
+                json={
+                    "candidate_id": cand_a_id,
+                    "interview_type": r_type,
+                    "interview_date": r_date,
+                    "transcript": r_text,
+                },
+                headers=headers_a,
+            )
+            self.assertEqual(res.status_code, 200)
+            self.assertEqual(res.json()["interview_type"], r_type)
+            self.assertEqual(res.json()["interview_date"], r_date)
+            created_ids.append(res.json()["id"])
+
+        # 6th transcript must be rejected with 400
+        sixth = self.client.post(
+            "/interviews/",
+            json={"candidate_id": cand_a_id, "interview_type": "Other", "transcript": "Sixth round should fail."},
+            headers=headers_a,
+        )
+        self.assertEqual(sixth.status_code, 400)
+
+        # Independently evaluate HR Screening (55/100) and System Design (90/100)
+        hr_id = created_ids[1]
+        sd_id = created_ids[3]
+        hr_analysis = {
+            "technical_rating": 5, "problem_solving_rating": 5, "communication_rating": 7, "role_fit_rating": 6,
+            "overall_interview_score": 55, "summary": "HR screening ok", "strengths": ["Polite"],
+            "areas_to_improve": ["Depth"], "skills_demonstrated": [], "skills_not_demonstrated": ["Python"],
+            "evidence": [], "concerns": [], "follow_up_questions": [],
+        }
+        sd_analysis = {
+            "technical_rating": 9, "problem_solving_rating": 9, "communication_rating": 9, "role_fit_rating": 9,
+            "overall_interview_score": 90, "summary": "Strong design", "strengths": ["Scalability"],
+            "areas_to_improve": [], "skills_demonstrated": ["System Design"], "skills_not_demonstrated": [],
+            "evidence": [], "concerns": [], "follow_up_questions": [],
+        }
+        with patch("app.services.interview_service.generate_interview_analysis", return_value=hr_analysis):
+            self.assertEqual(self.client.post(f"/interviews/{hr_id}/analyze", headers=headers_a).status_code, 200)
+        with patch("app.services.interview_service.generate_interview_analysis", return_value=sd_analysis):
+            self.assertEqual(self.client.post(f"/interviews/{sd_id}/analyze", headers=headers_a).status_code, 200)
+
+        # Verify HR evaluation was NOT overwritten when System Design was analyzed
+        hr_after = self.client.get(f"/interviews/{hr_id}", headers=headers_a).json()
+        self.assertEqual(hr_after["interview_analysis"]["overall_interview_score"], 55)
+
+        # Editing metadata only preserves evaluation
+        meta_edit = self.client.put(
+            f"/interviews/{sd_id}",
+            json={"interview_date": "2026-12-06"},
+            headers=headers_a,
+        )
+        self.assertEqual(meta_edit.status_code, 200)
+        self.assertEqual(meta_edit.json()["status"], "analyzed")
+        self.assertEqual(meta_edit.json()["interview_date"], "2026-12-06")
+
+        # Verify non-blind weighted summary & pending round flags
+        summary = self.client.get(f"/interviews/candidate/{cand_a_id}/summary", headers=headers_a).json()
+        self.assertEqual(summary["total_count"], 5)
+        self.assertEqual(summary["remaining_slots"], 0)
+        self.assertEqual(summary["evaluated_count"], 2)
+        self.assertEqual(summary["pending_count"], 3)
+        overall = summary["overall_assessment"]
+        self.assertTrue(overall["has_pending_rounds"])
+        # System Design weight (1.5) > HR weight (0.7), so weighted score > naive average (72.5)
+        self.assertGreater(overall["weighted_score"], 73)
+        self.assertEqual(overall["consistency"], "Divergent")
+        self.assertTrue(any("divergence" in c.lower() for c in overall["concerns"]))
+        self.assertTrue(any("pending" in c.lower() for c in overall["concerns"]))
+
+        # Editing transcript content resets status to draft and clears stale analysis
+        text_edit = self.client.put(
+            f"/interviews/{hr_id}",
+            json={"transcript": "Updated HR transcript content with new notes."},
+            headers=headers_a,
+        )
+        self.assertEqual(text_edit.status_code, 200)
+        self.assertEqual(text_edit.json()["status"], "draft")
+        self.assertIsNone(text_edit.json()["interview_analysis"])
+
+        # Deleting a round frees up a slot so a new round can be added
+        self.assertEqual(self.client.delete(f"/interviews/{created_ids[4]}", headers=headers_a).status_code, 200)
+        replacement = self.client.post(
+            "/interviews/",
+            json={"candidate_id": cand_a_id, "interview_type": "Technical Round 2", "transcript": "Replacement round notes."},
+            headers=headers_a,
+        )
+        self.assertEqual(replacement.status_code, 200)
+
+    def test_parse_interview_document_formats(self) -> None:
+        headers_a = self.t["headers_a"]
+
+        # Unauthenticated blocked
+        self.assertEqual(
+            self.client.post(
+                "/interviews/parse-document",
+                files={"file": ("notes.txt", b"Interviewer: Hello there", "text/plain")},
+            ).status_code,
+            401,
+        )
+
+        # Plain text (.txt)
+        txt_res = self.client.post(
+            "/interviews/parse-document",
+            files={"file": ("round1.txt", b"Interviewer: Hi!\nCandidate: Ready to discuss Python.", "text/plain")},
+            headers=headers_a,
+        )
+        self.assertEqual(txt_res.status_code, 200)
+        self.assertIn("discuss Python", txt_res.json()["transcript"])
+
+        # WebVTT caption cleanup (.vtt)
+        vtt_bytes = (
+            "WEBVTT\n\n"
+            "1\n"
+            "00:00:01.000 --> 00:00:04.000\n"
+            "Interviewer: Tell us about indexing.\n\n"
+            "2\n"
+            "00:00:05.000 --> 00:00:09.000\n"
+            "Candidate: Composite B-tree indexes reduce scans.\n"
+        ).encode("utf-8")
+        vtt_res = self.client.post(
+            "/interviews/parse-document",
+            files={"file": ("zoom.vtt", vtt_bytes, "text/vtt")},
+            headers=headers_a,
+        )
+        self.assertEqual(vtt_res.status_code, 200)
+        self.assertNotIn("WEBVTT", vtt_res.json()["transcript"])
+        self.assertNotIn("-->", vtt_res.json()["transcript"])
+        self.assertIn("Composite B-tree indexes", vtt_res.json()["transcript"])
+
+        # Microsoft Word (.docx)
+        docx_buf = io.BytesIO()
+        doc_xml = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            '<w:body>'
+            '<w:p><w:r><w:t>Interviewer: Explain caching strategies.</w:t></w:r></w:p>'
+            '<w:p><w:r><w:t>Candidate: Write-through with short TTLs.</w:t></w:r></w:p>'
+            '</w:body></w:document>'
+        )
+        with zipfile.ZipFile(docx_buf, "w") as zf:
+            zf.writestr("word/document.xml", doc_xml)
+        docx_res = self.client.post(
+            "/interviews/parse-document",
+            files={"file": ("interview.docx", docx_buf.getvalue(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document")},
+            headers=headers_a,
+        )
+        self.assertEqual(docx_res.status_code, 200)
+        self.assertIn("Write-through with short TTLs.", docx_res.json()["transcript"])
+
+        # Over-length document truncated cleanly to 50,000 chars
+        long_res = self.client.post(
+            "/interviews/parse-document",
+            files={"file": ("huge.txt", b"X" * 52000, "text/plain")},
+            headers=headers_a,
+        )
+        self.assertEqual(long_res.status_code, 200)
+        self.assertTrue(long_res.json()["truncated"])
+        self.assertEqual(long_res.json()["character_count"], 50000)
+
+        # Unsupported file rejected
+        bad_res = self.client.post(
+            "/interviews/parse-document",
+            files={"file": ("script.exe", b"binary", "application/octet-stream")},
+            headers=headers_a,
+        )
+        self.assertEqual(bad_res.status_code, 400)
 
     def test_demo_login_rejects_conflict_with_real_account_without_modifying_it(self) -> None:
         db = TestingSessionLocal()
